@@ -223,6 +223,7 @@ fn bridge(f: &Faderz, rtp: rtpmidi::Options) -> (String, oneshot::Sender<()>) {
             id: "xt".into(),
             name: "X-Touch".into(),
             device: Device::Main,
+            motor: Motor::default(),
         }],
         master: None,
         keys: None,

@@ -19,7 +19,7 @@ use faderz_bridge::emulator::Emulator;
 use faderz_bridge::mcu::{Device, Key, Led};
 use faderz_bridge::mirror::Mirror;
 use faderz_bridge::session;
-use faderz_bridge::surface::UnitSpec;
+use faderz_bridge::surface::{Motor, UnitSpec};
 use faderz_bridge::taper;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -350,11 +350,13 @@ impl Bridge {
                 id: "xt".into(),
                 name: "X-Touch".into(),
                 device: Device::Main,
+                motor: Motor::default(),
             },
             UnitSpec {
                 id: "xt-ext".into(),
                 name: "X-Touch Ext".into(),
                 device: Device::Extender,
+                motor: Motor::default(),
             },
         ];
         let options = Options {

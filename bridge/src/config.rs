@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::mcu::{Device, Key};
 use crate::rtpmidi::{self, Cidr};
-use crate::surface::{DuckKeys, UnitSpec};
+use crate::surface::{DuckKeys, Motor, UnitSpec};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -147,6 +147,21 @@ pub struct Unit {
     /// `rtp-midi`: the session.
     #[serde(default)]
     pub rtp_midi: Option<RtpMidi>,
+    /// A motor fader is moved at most once in this many milliseconds.
+    #[serde(default = "default_motor_interval")]
+    pub motor_interval_ms: u64,
+    /// Milliseconds a motor fader takes to a new position, in even steps;
+    /// 0 moves it there in one.
+    #[serde(default = "default_motor_glide")]
+    pub motor_glide_ms: u64,
+}
+
+fn default_motor_interval() -> u64 {
+    crate::surface::MOTOR_INTERVAL_MS
+}
+
+fn default_motor_glide() -> u64 {
+    crate::surface::MOTOR_GLIDE_MS
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -315,6 +330,12 @@ impl Config {
             if !seen.insert(&u.id) {
                 return Err(format!("unit id {} twice", u.id));
             }
+            if !(5..=50).contains(&u.motor_interval_ms) {
+                return Err(format!("unit {}: motorIntervalMs: 5 to 50", u.id));
+            }
+            if u.motor_glide_ms > 200 {
+                return Err(format!("unit {}: motorGlideMs: 0 to 200", u.id));
+            }
             u.check_transport()
                 .map_err(|e| format!("unit {}: {e}", u.id))?;
         }
@@ -386,6 +407,10 @@ impl Config {
                 device: match u.model {
                     Model::XTouch => Device::Main,
                     Model::XTouchExtender => Device::Extender,
+                },
+                motor: Motor {
+                    interval_ms: u.motor_interval_ms,
+                    glide_ms: u.motor_glide_ms,
                 },
             })
             .collect()
@@ -596,6 +621,36 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_ticks_its_motors_every_10_ms_and_glides_over_20_ms_unless_set() {
+        let c = Config::parse(
+            r#"{ "endpoints": ["ws://x"], "units": [
+                 { "id": "a", "name": "A", "midiIn": "A" },
+                 { "id": "b", "name": "B", "midiIn": "B", "motorIntervalMs": 5, "motorGlideMs": 0 },
+                 { "id": "c", "name": "C", "midiIn": "C", "motorIntervalMs": 50, "motorGlideMs": 200 }
+               ] }"#,
+        )
+        .unwrap();
+        let motors: Vec<Motor> = c.unit_specs().iter().map(|u| u.motor).collect();
+        assert_eq!(
+            motors,
+            vec![
+                Motor {
+                    interval_ms: 10,
+                    glide_ms: 20
+                },
+                Motor {
+                    interval_ms: 5,
+                    glide_ms: 0
+                },
+                Motor {
+                    interval_ms: 50,
+                    glide_ms: 200
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn mistakes_are_refused() {
         let unit = r#"{ "id": "xt", "name": "X", "midiIn": "X" }"#;
         let rtp = |fields: &str| {
@@ -623,6 +678,10 @@ mod tests {
             (rtp(r#""transport": "rtp-midi", "rtpMidi": { "port": 65535, "allow": ["192.0.2.1"] }"#), "1 to 65534"),
             (rtp(r#""transport": "rtp-midi", "rtpMidi": { "allow": ["192.0.2.1"], "maxBytesPerSecond": 10 }"#), "at least 1000"),
             (rtp(r#""transport": "rtp-midi", "rtpMidi": { "allow": ["192.0.2.1"], "tls": true }"#), "unknown field"),
+            (r#"{ "endpoints": ["ws://x"], "units": [{ "id": "xt", "name": "X", "midiIn": "X", "motorIntervalMs": 4 }] }"#.into(), "unit xt: motorIntervalMs: 5 to 50"),
+            (r#"{ "endpoints": ["ws://x"], "units": [{ "id": "xt", "name": "X", "midiIn": "X", "motorIntervalMs": 51 }] }"#.into(), "motorIntervalMs: 5 to 50"),
+            (r#"{ "endpoints": ["ws://x"], "units": [{ "id": "xt", "name": "X", "midiIn": "X", "motorGlideMs": 201 }] }"#.into(), "unit xt: motorGlideMs: 0 to 200"),
+            (r#"{ "endpoints": ["ws://x"], "units": [{ "id": "xt", "name": "X", "midiIn": "X", "motorGlideMs": -1 }] }"#.into(), "invalid value"),
             (format!(r#"{{ "endpoints": ["ws://x"], "units": [{unit}], "keys": {{ "16": {{ "duck": "comm" }} }} }}"#), "keys.16: not a REC"),
             (format!(r#"{{ "endpoints": ["ws://x"], "units": [{unit}], "keys": {{ "104": {{ "duck": "comm" }} }} }}"#), "keys.104"),
             (format!(r#"{{ "endpoints": ["ws://x"], "units": [{unit}], "keys": {{ "1": {{ "duck": "Comm" }} }} }}"#), "not a faderz id"),

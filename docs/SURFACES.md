@@ -63,7 +63,7 @@ power-on to choose it).
 | `endpoints` | One WebSocket endpoint per faderz replica. With more than one, the bridge keeps a standby connection on another replica and fails over to it. |
 | `stateDir` | Holds the session id (`session`, mode 0600), kept across restarts so a restarted bridge is the same session. Default `/var/lib/faderz-bridge`. |
 | `auth` | `{"mode": "none"}` (default); `{"mode": "token", "token": ...}` or `{"mode": "token", "tokenFile": ...}` for a bearer token, faderz's `auth.token` or an access token of its OIDC provider; `{"mode": "device", ...}` to sign in at the OIDC provider ([Signing in](#signing-in)). |
-| `units` | Left to right. `id` is the console id (`^[a-z][a-z0-9-]{0,31}$`), `name` its display name, `model` `x-touch` (default) or `x-touch-extender`, `transport` `midi` (default) or `rtp-midi`. With `midi`, `midiIn` and `midiOut` are parts of the port names (`midiOut` defaults to `midiIn`). |
+| `units` | Left to right. `id` is the console id (`^[a-z][a-z0-9-]{0,31}$`), `name` its display name, `model` `x-touch` (default) or `x-touch-extender`, `transport` `midi` (default) or `rtp-midi`. With `midi`, `midiIn` and `midiOut` are parts of the port names (`midiOut` defaults to `midiIn`). `motorIntervalMs` is the motor tick, the shortest time between two moves of one motor fader, 5 to 50 (default 10); `motorGlideMs` the time a motor takes to a new position, 0 to 200 (default 20), 0 moving it there in one tick. |
 | `master` | The control the X-Touch master fader drives. Default: the fader of the shape's program bus. |
 | `keys` | The X-Touch's duck keys by MIDI note, replacing F1 to F8: `{"0": {"duck": "comm", "action": "hold"}}`. `duck` is a duck group's id; `action` is `holdOrLatch` (default), `hold` or `latch`. A note is a REC key (0 to 7), a V-Pot push (32 to 39), a function key (54 to 61), ALT (73) or another note below 104 the bridge does not map, each named once; a bound note does what `keys` says instead of its mapping; `{}` leaves the X-Touch without duck keys. The bridge warns of keys without an X-Touch unit and of a key whose group the shape lacks. |
 | `clock` | Shows the time of day on the X-Touch's timecode display, which stays dark without it. `{"utcOffset": "+01:00"}`: the offset east of UTC, `+HH:MM` or `-HH:MM`; `{}` is UTC. The offset is fixed: in a time zone with summer time it has to be changed by hand twice a year. |
@@ -243,7 +243,7 @@ console shows the bridge's controls as `<console> (<user>)`.
 |---|---|
 | Fader touch | `touch` of the strip's `/channels/<id>/fader`; letting go sends `release` |
 | Fader move while touched | `set` in dB through the console's fader law (0 dB at three quarters of the travel), at most 50 per second; a move without a touch writes nothing |
-| Motor | The strip's fader value whenever the fader is not touched; a held fader is never moved, and goes to the state's value when let go |
+| Motor | The strip's fader value whenever the fader is not touched, at most one move per `motorIntervalMs`. A new value is not jumped to: the distance from the position last sent is split into even steps, one per tick, over `motorGlideMs` rounded up to whole ticks, the last step landing on the value; a value arriving mid-glide starts a new glide from the position last sent. A held fader is never moved; let go, it is held where the surface last reported it and glides to the state's value, or goes straight there when the surface reported no move. The rolling refresh and a resend send the position last sent, never the value ahead of a glide |
 | MUTE | Toggles `/channels/<id>/mute`; the LED shows the state |
 | SOLO | Toggles `/channels/<id>/solo` between `off` and `pfl`; the LED is on while it is not `off` |
 | SELECT | Selects the strip's channel for the screens (below), or lets go of the selection when pressed again; the LED shows the selection, and blinks while another session holds the strip's fader |
@@ -351,8 +351,9 @@ an X-Touch or X-Touch Extender:
 - that the surface needs no MCU host handshake;
 - the effective fader resolution and whether the firmware sends pitch
   bend without a touch;
-- motor behaviour: that a motor moved every 20 ms at most neither hunts
-  nor fights a hand;
+- motor behaviour: that a motor moved once per `motorIntervalMs` tick
+  (10 ms by default) in a glide over `motorGlideMs` (20 ms by default)
+  moves smoothly and neither hunts nor fights a hand;
 - the LED states, the blink value 1 included;
 - port names as ALSA reports them, which `midiIn` and `midiOut` match;
 - RTP-MIDI with a surface's own network port, in role MASTER and SLAVE,

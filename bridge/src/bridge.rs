@@ -18,9 +18,6 @@ use crate::engine::{Action, Engine, LinkId};
 use crate::midi::{Link, Port};
 use crate::surface::{DuckKeys, Surface, UnitSpec};
 
-/// How often the surfaces are brought up to date at least: the motor pace.
-const FRAME_MS: u64 = crate::surface::MOTOR_INTERVAL_MS;
-
 /// Where a new connection gets its bearer token.
 pub trait Credentials: Send + Sync {
     fn bearer(&self) -> Option<String>;
@@ -261,7 +258,7 @@ pub async fn run(options: Options, ports: Vec<Port>, shutdown: impl Future<Outpu
         for (unit, message) in surface.render(&engine, t) {
             let _ = outputs[unit].send(message);
         }
-        let wake = engine.next_deadline().min(t + FRAME_MS);
+        let wake = engine.next_deadline().min(surface.next_motor(t));
         let sleep = tokio::time::sleep_until(start + Duration::from_millis(wake));
         tokio::select! {
             Some((unit, message)) = midi_rx.recv() => surface.input(unit, &message, &mut engine, now()),
