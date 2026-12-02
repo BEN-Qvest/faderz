@@ -297,6 +297,9 @@ pub struct Engine {
     /// Values written and not yet answered.
     local: BTreeMap<String, Value>,
     selection: Option<String>,
+    /// The primary link a close went out on, while it stands: the cluster
+    /// keeps it as a closed entry until the next select.
+    closed: Option<LinkId>,
     /// The principal the primary connection was answered as.
     principal: Option<String>,
     consoles: BTreeMap<String, Console>,
@@ -359,6 +362,7 @@ impl Engine {
             last_write: BTreeMap::new(),
             local: BTreeMap::new(),
             selection: None,
+            closed: None,
             principal: None,
             consoles: BTreeMap::new(),
             console_refusals: 0,
@@ -403,6 +407,11 @@ impl Engine {
     /// The element this session has selected.
     pub fn selection(&self) -> Option<&str> {
         self.selection.as_deref()
+    }
+
+    /// Whether a close this session sent stands in place of a selection.
+    pub fn closing(&self) -> bool {
+        self.closed.is_some()
     }
 
     /// Whether commands go out.
@@ -909,7 +918,7 @@ impl Engine {
                     self.answer(id, msg["result"] == "stale", now);
                 }
             }
-            "error" => self.error(&msg, now),
+            "error" => self.error(link, &msg, now),
             "ahead" if role == Role::Primary => {
                 // The cluster lost history this client applied; a console
                 // holds no state of its own, so it takes the cluster's.
@@ -1017,6 +1026,7 @@ impl Engine {
         // with its connection, so a reconnect never replays it over what
         // a screen selected since.
         self.selection = None;
+        self.closed = None;
         for c in self.consoles.values_mut() {
             c.sent = None;
             c.last = None;
@@ -1069,9 +1079,23 @@ impl Engine {
         }
     }
 
-    fn error(&mut self, msg: &Value, now: u64) {
+    fn error(&mut self, link: LinkId, msg: &Value, now: u64) {
         let id = msg["commandId"].as_str();
         let code = msg["code"].as_u64().unwrap_or(0);
+        // A faderz that predates closes refuses the close as an invalid
+        // message and keeps the selection: a plain select of nothing lets
+        // go of it there, so the next press selects again.
+        if self.closed == Some(link)
+            && id.is_none()
+            && code == 400
+            && msg["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("invalid message"))
+        {
+            self.closed = None;
+            self.send(link, &json!({ "type": "select", "element": null }));
+            return;
+        }
         if let (503, Some(id)) = (code, id) {
             if let Some(e) = self.outbox.iter_mut().find(|e| e.id == id && e.sent) {
                 e.sent = false;
@@ -1238,11 +1262,8 @@ impl Engine {
     /// Publishes the element this session has selected.
     pub fn select(&mut self, element: Option<&str>) {
         self.selection = element.map(str::to_owned);
-        if self.sync == Sync::Live
-            && let Some(p) = self.primary().map(|p| p.id)
-        {
-            self.send(p, &json!({ "type": "select", "element": element }));
-        }
+        self.closed = None;
+        self.publish(&json!({ "type": "select", "element": element }));
     }
 
     /// Lets go of this session's selection by closing `element`, a SELECT
@@ -1250,14 +1271,19 @@ impl Engine {
     /// panel, which a selection merely dropped does not.
     pub fn close(&mut self, element: &str) {
         self.selection = None;
-        if self.sync == Sync::Live
-            && let Some(p) = self.primary().map(|p| p.id)
-        {
-            self.send(
-                p,
-                &json!({ "type": "select", "element": null, "closes": element }),
-            );
+        self.closed =
+            self.publish(&json!({ "type": "select", "element": null, "closes": element }));
+    }
+
+    /// Sends a select message on the primary while live, and names the
+    /// link it went out on.
+    fn publish(&mut self, msg: &Value) -> Option<LinkId> {
+        if self.sync != Sync::Live {
+            return None;
         }
+        let p = self.primary()?.id;
+        self.send(p, msg);
+        Some(p)
     }
 
     /// Asks the owner of `path` to give it up.

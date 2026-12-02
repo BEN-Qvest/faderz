@@ -283,9 +283,12 @@ SELECT is shared with the screens signed in as the bridge's principal.
 A SELECT press opens or switches the panel on each of them. A press on
 a strip whose LED is lit, whether the surface or a screen lit it,
 closes that channel's panel on each screen that shows it and turns the
-LED off. The bridge leaving, or dropping its selection because a
-screen moved elsewhere, closes no panel. A press is sent once: a
-reconnect does not send it again. The SELECT LEDs show what the screen
+LED off. Closing needs a faderz that accepts `closes` on `select`; an
+older one refuses it as an invalid message, and the bridge then lets go
+of the selection with a plain select of nothing, so the next press
+selects again but no panel closes. The bridge leaving, or dropping its
+selection or close because a screen moved elsewhere, closes no panel.
+A press is sent once: a reconnect does not send it again. The SELECT LEDs show what the screen
 that changed last selected, and go dark when that is on no strip, when
 that screen's panel closes or the screen leaves, or when SELECT closes
 the panel. Following a screen publishes nothing, so one screen never

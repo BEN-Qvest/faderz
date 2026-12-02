@@ -1344,6 +1344,17 @@ fn select_publishes_a_press_and_a_screen_following_it_changes_nothing() {
     key(&mut s, &mut e, 24, true, 1);
     assert_eq!(select_messages(&e.take_actions()), vec![closes("ch1")]);
     assert_eq!(select_led(&mut s, &e), Some(Led::Off));
+    // A screen moves on: the closed entry no longer stands either, and
+    // is withdrawn like a selection.
+    selections(
+        &mut s,
+        &mut e,
+        json!([{ "session": mine, "element": "ch2" }]),
+    );
+    assert_eq!(
+        select_messages(&e.take_actions()),
+        vec![json!({ "type": "select", "element": null })]
+    );
     // A screen moves on: the LEDs follow, and the press it published
     // before no longer stands, withdrawn with a plain null that closes
     // nothing.
@@ -1373,6 +1384,36 @@ fn select_publishes_a_press_and_a_screen_following_it_changes_nothing() {
     // Pressed once more, the dark strip selects again.
     key(&mut s, &mut e, 24, true, 4);
     assert_eq!(selects(&e.take_actions()), vec![json!("ch1")]);
+}
+
+#[test]
+fn a_close_an_older_faderz_refuses_lets_go_with_a_plain_select() {
+    let mut e = signed_in();
+    let mut s = Surface::new(units(1), None);
+    key(&mut s, &mut e, 24, true, 0);
+    key(&mut s, &mut e, 24, true, 1);
+    assert_eq!(
+        select_messages(&e.take_actions()),
+        vec![json!({ "type": "select", "element": "ch1" }), closes("ch1")]
+    );
+    // A faderz without closes answers the close as an invalid message and
+    // keeps ch1 selected; without the plain select, the next press on ch1
+    // would change nothing there and no screen would open its panel.
+    let refused = json!({ "type": "error", "replica": { "id": "r1", "role": "leader" },
+        "code": 400, "message": "invalid message: / {\"closes\":\"ch1\",\"element\":null,\"type\":\"select\"} is not valid" });
+    e.received(1, &refused.to_string(), 0);
+    assert_eq!(
+        select_messages(&e.take_actions()),
+        vec![json!({ "type": "select", "element": null })]
+    );
+    assert!(
+        e.take_events().is_empty(),
+        "an expected refusal is no error"
+    );
+    assert!(!e.closing());
+    // Another invalid message later is no refused close.
+    e.received(1, &refused.to_string(), 0);
+    assert!(select_messages(&e.take_actions()).is_empty());
 }
 
 #[test]

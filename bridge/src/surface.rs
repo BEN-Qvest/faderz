@@ -801,8 +801,8 @@ impl Surface {
             self.selected = element;
             // The LEDs follow; the surface publishes a selection of its own
             // only on a SELECT press, so no screen drives another through
-            // it, and one it published before no longer stands.
-            if engine.selection().is_some() {
+            // it, and one it published or closed before no longer stands.
+            if engine.selection().is_some() || engine.closing() {
                 engine.select(None);
             }
         }
