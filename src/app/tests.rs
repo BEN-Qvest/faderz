@@ -256,7 +256,7 @@ use crate::shape::Shape;
 use crate::state::{Action, Command, Control};
 use samplez_replica::entry::Body;
 use samplez_service::replica::Begin;
-use samplez_service::ws::Popped;
+use samplez_service::ws::{ClientQueue, Popped};
 use samplez_service::{Owner, Role};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -362,7 +362,7 @@ pub(crate) fn selected(app: &App, session: &SessionKey) -> bool {
 async fn a_selection_without_a_lease_lapses_after_one_lease() {
     let (app, _dir) = app().await;
     let s = SessionKey::from(&owner("s-a"));
-    app.select(s.clone(), json!({}), Some("ch1"));
+    app.select(s.clone(), json!({}), Some("ch1"), None);
     app.lapse_selections();
     assert!(selected(&app, &s), "kept within the lease");
     {
@@ -381,7 +381,7 @@ async fn a_selection_made_before_the_lease_lapses_when_it_ends() {
     let (app, _dir) = app().await;
     let o = owner("s-a");
     let s = SessionKey::from(&o);
-    app.select(s.clone(), json!({}), Some("ch1"));
+    app.select(s.clone(), json!({}), Some("ch1"), None);
     app.replica.renew_sessions(std::slice::from_ref(&o));
     until_lease(&app, &s, true).await;
     app.lapse_selections();
@@ -408,7 +408,7 @@ async fn a_selection_lapses_when_its_lease_ends() {
     let s = SessionKey::from(&o);
     app.replica.renew_sessions(std::slice::from_ref(&o));
     until_lease(&app, &s, true).await;
-    app.select(s.clone(), json!({}), Some("ch1"));
+    app.select(s.clone(), json!({}), Some("ch1"), None);
     app.lapse_selections();
     assert!(selected(&app, &s), "kept while leased");
     let renewed = app.with_state(|sm| sm.leases[&s]);
@@ -422,6 +422,70 @@ async fn a_selection_lapses_when_its_lease_ends() {
     until_lease(&app, &s, false).await;
     app.lapse_selections();
     assert!(!selected(&app, &s), "lapsed with the lease");
+}
+
+/// The selections the next `selections` message on `queue` lists, checked
+/// against the contract; `None` when none comes within 300 ms.
+async fn published(queue: &ClientQueue) -> Option<Value> {
+    tokio::time::timeout(Duration::from_millis(300), async {
+        loop {
+            let Popped::Frame(Frame::Status(_, text)) = queue.pop().await else {
+                continue;
+            };
+            let m: Value = serde_json::from_str(text.as_str()).unwrap();
+            if m["type"] == "selections" {
+                check(&contract().server_message, &m).unwrap();
+                return m["selections"].clone();
+            }
+        }
+    })
+    .await
+    .ok()
+}
+
+/// A SELECT pressed again on what a session selected closes it: kept as
+/// a closed entry, which screens tell apart from a selection merely
+/// dropped, until the session selects again or drops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_select_that_closes_keeps_a_closed_entry_until_the_next() {
+    let (app, _dir) = app().await;
+    let o = owner("s-a");
+    let s = SessionKey::from(&o);
+    let record = crate::ws::owner_record(&o, "console");
+    let queue = app.hub.subscribe(&owner("s-b"));
+    queue.set_primary(true);
+    let select = |element, closes| app.select(s.clone(), record.clone(), element, closes);
+
+    select(Some("ch1"), None);
+    let open = json!([{ "session": record, "element": "ch1" }]);
+    assert_eq!(published(&queue).await, Some(open.clone()));
+    select(None, Some("ch1"));
+    let closed = json!([{ "session": record, "element": "ch1", "closed": true }]);
+    assert_eq!(published(&queue).await, Some(closed.clone()));
+    // The same close again, or one of an element the shape lacks,
+    // changes nothing.
+    select(None, Some("ch1"));
+    select(None, Some("nope"));
+    assert_eq!(published(&queue).await, None);
+    assert_eq!(
+        serde_json::from_str::<Value>(&app.selections_message()).unwrap()["selections"],
+        closed
+    );
+    // A selection replaces the closed entry, a close of another element
+    // too.
+    select(Some("ch2"), None);
+    let ch2 = json!([{ "session": record, "element": "ch2" }]);
+    assert_eq!(published(&queue).await, Some(ch2));
+    select(None, Some("ch1"));
+    let other = json!([{ "session": record, "element": "ch1", "closed": true }]);
+    assert_eq!(published(&queue).await, Some(other));
+    // A select of nothing without closes drops the entry, closed or not.
+    select(None, None);
+    assert_eq!(published(&queue).await, Some(json!([])));
+    select(Some("ch1"), None);
+    assert_eq!(published(&queue).await, Some(open));
+    select(None, None);
+    assert_eq!(published(&queue).await, Some(json!([])));
 }
 
 /// A control request is ordered into the log after the touch that

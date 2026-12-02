@@ -30,6 +30,7 @@ import type {
   ReplicaRole,
   ReplicaStatus,
   Scene,
+  Selection,
   ServerMessage,
   Shape,
   State,
@@ -328,7 +329,7 @@ export class Cluster {
   /** The session key of each console a console message registered. */
   private registered = new Map<string, string>();
   /** What each session has selected, by session key (client-message.schema.json Select). */
-  private selections = new Map<string, { session: Owner; element: string }>();
+  private selections = new Map<string, Selection>();
   /** When the latest selections went out, and the timer of the coalesced next one. */
   private selectionsSentAt = -Infinity;
   private selectionsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -668,7 +669,7 @@ export class Cluster {
       case 'request':
         return this.requestControl(conn.owner, msg.path);
       case 'select':
-        return this.select(conn, msg.element);
+        return this.select(conn, msg.element, msg.closes);
       case 'console':
         return this.registerConsole(conn, r, msg);
     }
@@ -850,14 +851,21 @@ export class Cluster {
     for (const r of this.replicas) for (const c of r.conns) if (c.synced) this.emitSelections(c);
   }
 
-  /** A session's selection; one of an unknown element is ignored, as nothing answers a select. */
-  private select(conn: Conn, element: string | null): void {
+  /**
+   * A session's selection, or the element it closed (closes, with no
+   * element) kept as a closed entry; one of an unknown element is
+   * ignored, as nothing answers a select.
+   */
+  private select(conn: Conn, element: string | null, closes?: string): void {
     const s = this.shape;
-    if (element !== null && ![...s.channels, ...s.buses, ...s.auxes, ...s.mixMinus].some((e) => e.id === element)) return;
+    const target = element ?? closes;
+    if (target !== undefined && ![...s.channels, ...s.buses, ...s.auxes, ...s.mixMinus].some((e) => e.id === target)) return;
     const key = sessionKey(conn.owner!);
-    if ((this.selections.get(key)?.element ?? null) === element) return;
-    if (element === null) this.selections.delete(key);
-    else this.selections.set(key, { session: conn.owner!, element });
+    const was = this.selections.get(key);
+    const closed = element === null && closes !== undefined;
+    if ((was?.element ?? null) === (target ?? null) && (was?.closed ?? false) === closed) return;
+    if (target === undefined) this.selections.delete(key);
+    else this.selections.set(key, closed ? { session: conn.owner!, element: target, closed: true } : { session: conn.owner!, element: target });
     this.broadcastSelections();
   }
 

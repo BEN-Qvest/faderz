@@ -47,7 +47,7 @@ export function userRows(
     e.paths.push(path);
     holders.set(owner.handle, e);
   }
-  const selected = (h: OwnerHandle) => selections.find((s) => s.session.handle === h)?.element ?? null;
+  const selected = (h: OwnerHandle) => selections.find((s) => s.session.handle === h && !s.closed)?.element ?? null;
   const rows: UserRow[] = presence
     .filter((p) => !(p.kind === 'console' && consoles.includes(p.handle)))
     .map((p) => ({

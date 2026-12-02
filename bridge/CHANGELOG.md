@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.4](https://github.com/danielclasen/faderz/compare/faderz-bridge-v0.4.3...faderz-bridge-v0.4.4) (2026-12-02)
+
+
+### Bug Fixes
+
+* **deps:** update pin-project-lite to 0.2.19 ([#221](https://github.com/danielclasen/faderz/issues/221)) ([a95a4bf](https://github.com/danielclasen/faderz/commit/a95a4bf2b8694e59b757b702229e56a6c216a5c5))
+
 ## [0.4.3](https://github.com/danielclasen/faderz/compare/faderz-bridge-v0.4.2...faderz-bridge-v0.4.3) (2026-11-27)
 
 

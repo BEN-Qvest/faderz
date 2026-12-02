@@ -127,10 +127,43 @@ test('keeps the fader cap under the pointer while dragging', async ({ page, requ
   await patch(request, '/channels/ch3/fader', -20);
   const cap = page.locator('[data-path="/channels/ch3/fader"] .cap');
   await expect(page.getByTestId('fader-value-ch3')).toHaveValue(formatDb(-20));
+  // A move from elsewhere glides: read the cap once it has arrived.
+  await expect.poll(() => page.locator('[data-path="/channels/ch3/fader"] .travel').evaluate((e) => e.getAnimations().length)).toBe(0);
   const before = (await cap.boundingBox())!.y;
   await dragFader(page, '/channels/ch3/fader', -60);
   await settled(page);
   await expect.poll(async () => Math.abs((await cap.boundingBox())!.y - before + 60)).toBeLessThan(2);
+});
+
+test('glides a fader cap moved by another client, and moves one dragged or stepped here at once', async ({ page, request }) => {
+  const path = '/channels/ch3/fader';
+  await live(page);
+  await patch(request, path, -20);
+  await expect(page.getByTestId('fader-value-ch3')).toHaveValue(formatDb(-20));
+  const travel = page.locator(`[data-path="${path}"] .travel`);
+  await expect.poll(() => travel.evaluate((e) => e.getAnimations().length)).toBe(0);
+  // Counts the transitions the cap starts from here on.
+  await travel.evaluate((el) => {
+    const w = window as unknown as { __glides: number };
+    w.__glides = 0;
+    el.addEventListener('transitionrun', (e) => {
+      if (e.target === el) w.__glides++;
+    });
+  });
+  const glides = () => page.evaluate(() => (window as unknown as { __glides: number }).__glides);
+  await patch(request, path, -10);
+  await expect.poll(glides).toBe(1);
+  await dragFader(page, path, -40);
+  await settled(page);
+  const slider = page.locator(`[role="slider"][data-path="${path}"]`);
+  await slider.focus();
+  await page.keyboard.press('ArrowDown');
+  await settled(page);
+  // Two frames: a transition the last change started has run by then.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  expect(await glides()).toBe(1);
+  await slider.blur();
+  await expect.poll(async () => (await serverState(request)).owners[path]).toBeUndefined();
 });
 
 test("applies another client's change as a delta", async ({ page, request }) => {
@@ -1499,6 +1532,29 @@ test('SELECT on a surface opens the panel on every following screen, and no scre
   await page.waitForTimeout(500);
   await expect(guest1(second)).toBeVisible();
   await expect(guest2(page)).toBeVisible();
+  // SELECT pressed again closes the panel only on the screens showing that
+  // element. Focus inside the closed panel goes to its strip's head; focus
+  // elsewhere stays where it is.
+  const again = await RawClient.open(baseURL!, 'console');
+  try {
+    await second.bringToFront();
+    await guest1(second).getByRole('radio').first().focus();
+    again.send({ type: 'select', element: null, closes: 'ch3' });
+    await expect(guest1(second)).toHaveCount(0);
+    await expect(second.locator('[data-channel="ch3"] .head')).toBeFocused();
+    await page.waitForTimeout(500);
+    await expect(guest2(page)).toBeVisible();
+    await page.bringToFront();
+    const follow = page.getByRole('button', { name: 'FOLLOW' });
+    await follow.focus();
+    again.send({ type: 'select', element: null, closes: 'ch4' });
+    await expect(guest2(page)).toHaveCount(0);
+    // The focus would move a frame after the panel closed.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await expect(follow).toBeFocused();
+  } finally {
+    again.close();
+  }
   await second.close();
 });
 

@@ -246,7 +246,7 @@ console shows the bridge's controls as `<console> (<user>)`.
 | Motor | The strip's fader value whenever the fader is not touched, at most one move per `motorIntervalMs`. The distance from the position last sent to a new value is split into even steps, one per tick, over `motorGlideMs` rounded up to whole ticks, the last step landing on the value; a value arriving mid-glide starts a new glide from the position last sent. A held fader is never moved; let go, it is held where the surface last reported it and glides to the state's value, from the position last sent when the surface reported no move. The rolling refresh and a resend send the position last sent, never the value ahead of a glide |
 | MUTE | Toggles `/channels/<id>/mute`; the LED shows the state |
 | SOLO | Toggles `/channels/<id>/solo` between `off` and `pfl`; the LED is on while it is not `off` |
-| SELECT | Selects the strip's channel for the screens (below), or lets go of the selection when pressed again; the LED shows the selection, and blinks while another session holds the strip's fader |
+| SELECT | Selects the strip's channel for the screens (below); pressed on a lit strip, it closes that channel's panel on them; the LED shows the selection, and blinks while another session holds the strip's fader |
 | V-Pot turn | Sets `/channels/<id>/pan/lr` by 0.02 per detent, clockwise to the right, within -1 to 1 and at most 50 per second; nothing while another session holds it |
 | V-Pot push | With ALT held, centres `/channels/<id>/pan/lr`, as Alt+0 on a screen; alone it does nothing |
 | V-Pot ring | The pan from the centre out, 11 LEDs; the centre LED alone only at the exact centre |
@@ -280,13 +280,19 @@ missing, a held duck key is let go after 1.5 seconds, as a fader is. A key also 
 frame, if it is no older than 120 ms.
 
 SELECT is shared with the screens signed in as the bridge's principal.
-A SELECT press opens or switches the panel on each of them; letting go
-of it, or the bridge leaving, closes no panel. A press is sent once: a
-reconnect does not send it again. The SELECT LEDs show what the screen
+A SELECT press opens or switches the panel on each of them. A press on
+a strip whose LED is lit, whether the surface or a screen lit it,
+closes that channel's panel on each screen that shows it and turns the
+LED off. Closing needs a faderz that accepts `closes` on `select`; an
+older one refuses it as an invalid message, and the bridge then lets go
+of the selection with a plain select of nothing, so the next press
+selects again but no panel closes. The bridge leaving, or dropping its
+selection or close because a screen moved elsewhere, closes no panel.
+A press is sent once: a reconnect does not send it again. The SELECT LEDs show what the screen
 that changed last selected, and go dark when that is on no strip, when
-that screen's panel closes or the screen leaves, or when SELECT lets
-go. Following a screen publishes nothing, so one screen never moves
-another through the surface. With `auth.mode` none or token every
+that screen's panel closes or the screen leaves, or when SELECT closes
+the panel. Following a screen publishes nothing, so one screen never
+moves another through the surface. With `auth.mode` none or token every
 session is `anonymous`, so everyone's screens count as the bridge's
 user: there a screen follows SELECT only while its FOLLOW is on, which
 then covers both the surface's bank and its SELECT. Selections are kept

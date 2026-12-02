@@ -20,6 +20,8 @@
   const foreign = $derived(owner !== null && !mine);
   const ownerName = $derived(mixer.ownerLabel(owner));
   const position = $derived(dbToPosition(value));
+  /** Off while this screen holds the fader, from a pointer down or a key to its release: a local move follows the hand at once. */
+  const glide = $derived(!mixer.held.has(path));
 
   let flash = $state(false);
   /** Cap height: the cap's centre travels the track height minus this. */
@@ -175,7 +177,7 @@
       <i class="tick" class:unity={mark === 0} style:bottom="calc({dbToPosition(mark)} * (100% - 34px) + 17px)"></i>
     {/each}
     <div class="range">
-      <div class="travel" style:transform="translateY({(1 - position) * 100}%)">
+      <div class="travel" class:glide style:transform="translateY({(1 - position) * 100}%)">
         <div class="cap" class:mine class:foreign style:--face={tint ? `color-mix(in srgb, ${tint} var(--cap-tint), var(--cap))` : undefined}><span></span></div>
       </div>
     </div>
@@ -292,6 +294,15 @@
     position: absolute;
     inset: 0 0 34px;
     pointer-events: none;
+  }
+  /* A move made elsewhere arrives bunched: about 50 writes a second,
+     some of them two or three to a packet and gaps of 20 to 45 ms
+     between. A linear transition a little longer than the widest gap
+     carries the cap across them instead of stepping it; each new value
+     retargets it from where the cap is. Only transform, so no layout;
+     under reduced motion app.css cuts it to 1 ms. */
+  .travel.glide {
+    transition: transform 50ms linear;
   }
   .cap {
     position: absolute;
