@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.8](https://github.com/danielclasen/faderz/compare/v0.7.7...v0.7.8) (2026-12-02)
+
+
+### Features
+
+* **web:** glide a fader cap moved from elsewhere ([#222](https://github.com/danielclasen/faderz/issues/222)) ([c938423](https://github.com/danielclasen/faderz/commit/c93842374aa9845f1ea5f01a0a2c42cd493ba66c))
+
+
+### Bug Fixes
+
+* **deps:** update pin-project-lite to 0.2.19 ([#221](https://github.com/danielclasen/faderz/issues/221)) ([a95a4bf](https://github.com/danielclasen/faderz/commit/a95a4bf2b8694e59b757b702229e56a6c216a5c5))
+
 ## [0.7.7](https://github.com/danielclasen/faderz/compare/v0.7.6...v0.7.7) (2026-11-27)
 
 
