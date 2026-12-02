@@ -86,13 +86,19 @@ export class MixerStore {
    */
   surfaceSelect = $state.raw<{ element: string } | null>(null);
   /**
+   * The latest element such a surface closed with its SELECT key pressed
+   * again: the screen closes its panel if it shows that element. A new
+   * object per close.
+   */
+  surfaceClose = $state.raw<{ element: string } | null>(null);
+  /**
    * FOLLOW on this screen: its strips follow the first surface's bank and,
    * while every session is anonymous, its panel follows surfaces' SELECT.
    * Off by default.
    */
   follow = $state(false);
-  /** What each such surface had selected, by handle, at the last selections. */
-  private surfaces = new Map<string, string>();
+  /** What each such surface had selected or closed, by handle, at the last selections. */
+  private surfaces = new Map<string, Selection>();
   /** The sessions connected to the primary's replica, this one included. */
   presence = $state.raw<PresentSession[]>([]);
   /** Page time (Date.now()) when the worker last reported a failover. */
@@ -194,7 +200,7 @@ export class MixerStore {
 
   /** Other sessions that have selected an element. */
   selectedBy(id: string): Owner[] {
-    return this.selections.filter((s) => s.element === id && !this.isMine(s.session)).map((s) => s.session);
+    return this.selections.filter((s) => s.element === id && !s.closed && !this.isMine(s.session)).map((s) => s.session);
   }
 
   /** One character for an owner: its principal's initial, or the first of the handle tag other screens show. */
@@ -240,15 +246,20 @@ export class MixerStore {
     return true;
   }
 
-  /** Notes the change of a surface's selection that `surfaceSelect` carries. */
+  /** Notes the change of a surface's selection that `surfaceSelect` or `surfaceClose` carries. */
   private followSurfaces(list: Selection[]): void {
     const you = this.status.you;
     if (!you) return;
-    const now = new Map(list.filter((s) => s.session.kind === 'console' && s.session.principal === you.principal).map((s) => [s.session.handle, s.element]));
-    const changed = [...now].find(([h, element]) => this.surfaces.get(h) !== element);
+    const now = new Map(list.filter((s) => s.session.kind === 'console' && s.session.principal === you.principal).map((s) => [s.session.handle, s]));
+    const changed = [...now.values()].find((s) => {
+      const was = this.surfaces.get(s.session.handle);
+      return !was || was.element !== s.element || !was.closed !== !s.closed;
+    });
     this.surfaces = now;
     // While every session is anonymous, everyone in the room is the same user: then only with FOLLOW on.
-    if (changed && (this.follow || you.principal !== 'anonymous')) this.surfaceSelect = { element: changed[1] };
+    if (!changed || !(this.follow || you.principal !== 'anonymous')) return;
+    if (changed.closed) this.surfaceClose = { element: changed.element };
+    else this.surfaceSelect = { element: changed.element };
   }
 
   /** Tells other screens what this one has selected; not a write, so sent while locked too. */

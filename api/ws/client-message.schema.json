@@ -212,6 +212,19 @@
               "type": "null"
             }
           ]
+        },
+        "closes": {
+          "description": "Only with element null: the session lets go of its selection by closing this element, a SELECT key pressed again on what it had selected. The cluster keeps it as a closed entry in selections, so a screen can tell it from a selection merely dropped. A select whose closes is not in the shape is ignored.",
+          "$ref": "model.schema.json#/$defs/Id"
+        }
+      },
+      "dependentSchemas": {
+        "closes": {
+          "properties": {
+            "element": {
+              "type": "null"
+            }
+          }
         }
       }
     },

@@ -1245,6 +1245,21 @@ impl Engine {
         }
     }
 
+    /// Lets go of this session's selection by closing `element`, a SELECT
+    /// key pressed again on what it had selected: the screens close its
+    /// panel, which a selection merely dropped does not.
+    pub fn close(&mut self, element: &str) {
+        self.selection = None;
+        if self.sync == Sync::Live
+            && let Some(p) = self.primary().map(|p| p.id)
+        {
+            self.send(
+                p,
+                &json!({ "type": "select", "element": null, "closes": element }),
+            );
+        }
+    }
+
     /// Asks the owner of `path` to give it up.
     pub fn request(&mut self, path: &str) {
         if self.sync == Sync::Live

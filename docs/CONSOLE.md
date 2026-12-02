@@ -19,10 +19,11 @@ the strips take the full width and the MASTERS key shows the masters
 over them.
 
 SELECT on a control surface signed in as the same user opens that
-strip's panel too ([SURFACES.md](SURFACES.md#mapping)). While every
-session is anonymous, with auth mode none or token, it does so only on
-a screen with FOLLOW on: FOLLOW then covers both the surface's bank and
-its SELECT.
+strip's panel too ([SURFACES.md](SURFACES.md#mapping)), and pressed
+again on the lit strip closes it; the focus moves to the strip's head
+only if it was in the panel. While every session is anonymous, with
+auth mode none or token, it does so only on a screen with FOLLOW on:
+FOLLOW then covers both the surface's bank and its SELECT.
 
 A channel's strip colour shows as the band on its scribble strip, a
 tint of the strip's dark background and a tint of its fader cap; the

@@ -63,6 +63,11 @@
     const s = mixer.surfaceSelect;
     if (s) untrack(() => select(s.element));
   });
+  // SELECT pressed again there closes the panel here if it shows that element.
+  $effect(() => {
+    const s = mixer.surfaceClose;
+    if (s && untrack(() => selected) === s.element) untrack(() => close(false));
+  });
 
   /** Moves focus to a region; on a narrow screen the masters open first. */
   function skip(e: MouseEvent, id: string): void {
@@ -75,11 +80,19 @@
     selected = id;
     section = to;
   }
-  /** Closes the processing panel and gives focus back to the head of what it showed. */
-  function close(): void {
+  /**
+   * Closes the processing panel and gives focus back to the head of what
+   * it showed: always on CLOSE or Escape, on a surface's SELECT only when
+   * the focus went with the panel.
+   */
+  function close(always = true): void {
     const id = selected;
     selected = null;
-    if (id) requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-channel="${id}"] .head, [data-master="${id}"] .head`)?.focus({ preventScroll: true }));
+    if (!id) return;
+    requestAnimationFrame(() => {
+      const lost = document.activeElement === null || document.activeElement === document.body;
+      if (always || lost) document.querySelector<HTMLElement>(`[data-channel="${id}"] .head, [data-master="${id}"] .head`)?.focus({ preventScroll: true });
+    });
   }
 </script>
 
@@ -143,7 +156,7 @@
     {#if !mixer.shape || !mixer.state}
       <div class="waiting" role="status">Connecting to the mixer...</div>
     {:else if view === 'mixer'}
-      <MixerView {selected} {section} onselect={select} onclose={close} />
+      <MixerView {selected} {section} onselect={select} onclose={() => close()} />
     {:else if view === 'routing'}
       <RoutingView />
     {:else if view === 'aux'}

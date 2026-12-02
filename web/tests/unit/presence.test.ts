@@ -107,6 +107,8 @@ describe('selections', () => {
         { session: YOU, element: 'ch3' },
         { session: OTHER, element: 'ch3' },
         { session: NAMED, element: 'ch4' },
+        // Closed: it selects nothing.
+        { session: { ...NAMED, handle: ownerHandle('Y2xvc2VkLXNlc3Npb24tMTI') }, element: 'ch3', closed: true },
       ],
     });
     expect(s.selectedBy('ch3')).toEqual([OTHER]);

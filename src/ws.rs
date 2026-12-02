@@ -282,6 +282,7 @@ fn on_message<'a>(
                 SessionKey::from(&connect.owner),
                 owner,
                 msg["element"].as_str(),
+                msg["closes"].as_str(),
             );
             Reply::Now(None)
         }

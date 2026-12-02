@@ -692,12 +692,18 @@ impl Surface {
                     engine.set(&path, json!(if off { "pfl" } else { "off" }), now);
                 }
             }
-            // Selects the strip's channel for the screens to follow; again on
-            // the channel it published, it lets that go.
+            // Selects the strip's channel for the screens to follow; on the
+            // strip whose LED is lit, whether pressed here or followed from a
+            // screen, it closes that channel's panel on the screens.
             Key::Select(s) => {
                 if let Some(c) = strip_channel(s) {
-                    self.selected = (engine.selection() != Some(c.as_str())).then_some(c);
-                    engine.select(self.selected.as_deref());
+                    if self.selected.as_ref() == Some(&c) {
+                        self.selected = None;
+                        engine.close(&c);
+                    } else {
+                        engine.select(Some(&c));
+                        self.selected = Some(c);
+                    }
                 }
             }
             // Only with ALT, as Alt+0 on a screen: a push alone, easily
@@ -773,8 +779,10 @@ impl Surface {
     /// its panel closed or the screen left.
     fn follow(&mut self, list: &Value, engine: &mut Engine) {
         let Some(me) = engine.principal() else { return };
+        // A closed entry selects nothing.
         let screens: BTreeMap<String, String> = (list.as_array().into_iter().flatten())
             .filter(|s| s["session"]["kind"] == "ui" && s["session"]["principal"] == me)
+            .filter(|s| s["closed"] != true)
             .filter_map(|s| {
                 Some((
                     s["session"]["handle"].as_str()?.to_owned(),

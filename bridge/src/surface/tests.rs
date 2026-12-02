@@ -1270,6 +1270,17 @@ fn selects(actions: &[Action]) -> Vec<Value> {
         .collect()
 }
 
+fn select_messages(actions: &[Action]) -> Vec<Value> {
+    sent(actions, 1)
+        .into_iter()
+        .filter(|m| m["type"] == "select")
+        .collect()
+}
+
+fn closes(element: &str) -> Value {
+    json!({ "type": "select", "element": null, "closes": element })
+}
+
 fn select_led(s: &mut Surface, e: &Engine) -> Option<Led> {
     (s.render(e, 0).into_iter())
         .find(|(_, m)| m[0] == 0x90 && m[1] == Key::Select(0).note())
@@ -1328,12 +1339,14 @@ fn select_publishes_a_press_and_a_screen_following_it_changes_nothing() {
     );
     assert!(selects(&e.take_actions()).is_empty());
     assert_eq!(select_led(&mut s, &e), Some(Led::On));
-    // Again on the channel it published: it lets it go.
+    // Again on the lit strip: it closes the channel's panel on the
+    // screens, which a selection merely dropped does not.
     key(&mut s, &mut e, 24, true, 1);
-    assert_eq!(selects(&e.take_actions()), vec![Value::Null]);
+    assert_eq!(select_messages(&e.take_actions()), vec![closes("ch1")]);
+    assert_eq!(select_led(&mut s, &e), Some(Led::Off));
     // A screen moves on: the LEDs follow, and the press it published
-    // before no longer stands. A press on the strip the screen lit
-    // publishes it rather than letting go.
+    // before no longer stands, withdrawn with a plain null that closes
+    // nothing.
     key(&mut s, &mut e, 24, true, 2);
     e.take_actions();
     selections(
@@ -1341,15 +1354,49 @@ fn select_publishes_a_press_and_a_screen_following_it_changes_nothing() {
         &mut e,
         json!([{ "session": mine, "element": "pgm" }]),
     );
-    assert_eq!(selects(&e.take_actions()), vec![Value::Null]);
+    assert_eq!(
+        select_messages(&e.take_actions()),
+        vec![json!({ "type": "select", "element": null })]
+    );
     selections(
         &mut s,
         &mut e,
         json!([{ "session": mine, "element": "ch1" }]),
     );
     assert!(selects(&e.take_actions()).is_empty());
+    assert_eq!(select_led(&mut s, &e), Some(Led::On));
+    // A press on the strip lit by following a screen closes the panel
+    // there too, though the surface published nothing for it.
     key(&mut s, &mut e, 24, true, 3);
+    assert_eq!(select_messages(&e.take_actions()), vec![closes("ch1")]);
+    assert_eq!(select_led(&mut s, &e), Some(Led::Off));
+    // Pressed once more, the dark strip selects again.
+    key(&mut s, &mut e, 24, true, 4);
     assert_eq!(selects(&e.take_actions()), vec![json!("ch1")]);
+}
+
+#[test]
+fn select_leds_ignore_a_closed_entry() {
+    let mut e = signed_in();
+    let mut s = Surface::new(units(1), None);
+    assert_eq!(select_led(&mut s, &e), Some(Led::Off));
+    let mine = screen("ben", "aaaaaaaaaaaaaaaaaaaaaa", "ui");
+    let closed = json!([{ "session": mine, "element": "ch1", "closed": true }]);
+    selections(&mut s, &mut e, closed.clone());
+    assert_eq!(
+        select_led(&mut s, &e),
+        None,
+        "a closed entry selects nothing"
+    );
+    selections(
+        &mut s,
+        &mut e,
+        json!([{ "session": mine, "element": "ch1" }]),
+    );
+    assert_eq!(select_led(&mut s, &e), Some(Led::On));
+    selections(&mut s, &mut e, closed);
+    assert_eq!(select_led(&mut s, &e), Some(Led::Off));
+    assert!(selects(&e.take_actions()).is_empty());
 }
 
 #[test]

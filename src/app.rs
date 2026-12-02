@@ -131,6 +131,9 @@ struct Selection {
     /// The owner record of the connection that made it.
     owner: Value,
     element: String,
+    /// The session selects nothing: it let go of its selection by closing
+    /// `element`, a SELECT key pressed again on what it had selected.
+    closed: bool,
     /// When it was made.
     at: Instant,
     /// Whether its session has held a lease since.
@@ -611,17 +614,32 @@ impl App {
             .lock()
             .expect("selections lock poisoned")
             .values()
-            .map(|s| json!({ "session": s.owner, "element": s.element }))
+            .map(|s| {
+                let mut entry = json!({ "session": s.owner, "element": s.element });
+                if s.closed {
+                    entry["closed"] = json!(true);
+                }
+                entry
+            })
             .collect();
         json!({ "type": "selections", "replica": self.replica_ref(), "selections": list })
             .to_string()
     }
 
     /// Sets or clears the selection of `session`, `owner` its owner
-    /// record, and tells every connection when that changed it. An
-    /// element the shape has no strip or master for is ignored.
-    pub fn select(&self, session: SessionKey, owner: Value, element: Option<&str>) {
-        let known = element.is_none_or(|e| {
+    /// record, and tells every connection when that changed it. Without
+    /// an element, `closes` names the element the session let go of by
+    /// closing it, kept as a closed entry, so a screen can tell that
+    /// from a selection merely dropped. An element the shape has no
+    /// strip or master for is ignored.
+    pub fn select(
+        &self,
+        session: SessionKey,
+        owner: Value,
+        element: Option<&str>,
+        closes: Option<&str>,
+    ) {
+        let known = element.or(closes).is_none_or(|e| {
             self.with_state(|sm| {
                 let shape = sm.product.shape();
                 shape.is_channel(e) || shape.is_output_bus(e)
@@ -633,11 +651,20 @@ impl App {
         let leased = self.with_state(|sm| sm.leases.contains_key(&session));
         let changed = {
             let mut selections = self.selections.lock().expect("selections lock poisoned");
-            match element {
-                Some(e) if selections.get(&session).is_none_or(|s| s.element != e) => {
+            let entry = match element {
+                Some(e) => Some((e, false)),
+                None => closes.map(|c| (c, true)),
+            };
+            match entry {
+                Some((e, closed))
+                    if selections
+                        .get(&session)
+                        .is_none_or(|s| s.element != e || s.closed != closed) =>
+                {
                     let selection = Selection {
                         owner,
                         element: e.to_owned(),
+                        closed,
                         at: Instant::now(),
                         leased,
                     };
@@ -686,7 +713,7 @@ impl App {
             }
         };
         if let Some(gone) = gone {
-            self.select(session.clone(), Value::Null, None);
+            self.select(session.clone(), Value::Null, None, None);
             if gone.record.is_some() {
                 self.publish_presence();
             }
