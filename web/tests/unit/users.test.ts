@@ -37,6 +37,11 @@ describe('users panel rows', () => {
     expect(rows[0]!.selected).toBeNull();
   });
 
+  it('shows nothing selected for a session that closed its selection', () => {
+    const rows = userRows([present(ALICE, 'alice')], {}, [{ session: owner(ALICE, 'alice'), element: 'ch3', closed: true }], [], ME);
+    expect(rows[0]!.selected).toBeNull();
+  });
+
   it('lists a session that holds nothing: presence, not ownership, makes a row', () => {
     const rows = userRows([present(ME, 'daniel'), present(ALICE, 'alice')], {}, [], [], ME);
     expect(rows).toHaveLength(2);

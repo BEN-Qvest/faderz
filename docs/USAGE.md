@@ -384,7 +384,9 @@ A client says `hello` with its kind (`ui` or `console`) and gets a
 `snapshot` of the state, or a `resume` from the revision it had, then a
 `delta` per committed change. It writes with `set`, holds and lets go
 of a control with `touch` and `release`, asks a holder for a control
-with `request`, shares its selection with `select`, registers surfaces
+with `request`, shares its selection with `select` (with `closes` when
+a SELECT key pressed again lets go of it, which the other sessions see
+as a `closed` entry in `selections`), registers surfaces
 with `console`, grants meter frames with `credit`, and asks for the
 state again with `resync` after a revision gap, a promote or a meter
 layout mismatch. The server answers a command that changed nothing

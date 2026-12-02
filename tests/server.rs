@@ -1038,6 +1038,20 @@ async fn selections_reach_every_connection() {
     );
     a.send(json!({ "type": "select", "element": null })).await;
     assert_eq!(b.next_of("selections").await["selections"], json!([]));
+    // A SELECT pressed again closes what it selected: a closed entry,
+    // which a select of nothing drops. closes goes only with no element.
+    a.send(json!({ "type": "select", "element": "ch2" })).await;
+    b.next_of("selections").await;
+    a.send(json!({ "type": "select", "element": null, "closes": "ch2" }))
+        .await;
+    let seen = b.next_of("selections").await;
+    assert_eq!(seen["selections"][0]["element"], "ch2", "{seen}");
+    assert_eq!(seen["selections"][0]["closed"], true, "{seen}");
+    a.send(json!({ "type": "select", "element": "ch1", "closes": "ch2" }))
+        .await;
+    assert_eq!(a.next().await["code"], 400);
+    a.send(json!({ "type": "select", "element": null })).await;
+    assert_eq!(b.next_of("selections").await["selections"], json!([]));
     // A selection goes with the last connection of its session, at once
     // rather than with the lease a second or more later.
     let mut a2 = Client::connect(&server, SESSION_A).await;

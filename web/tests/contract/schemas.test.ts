@@ -332,6 +332,7 @@ describe('WebSocket messages', () => {
     { type: 'request', path: '/mixMinus/mm1/interrupt/active' },
     { type: 'select', element: 'ch3' },
     { type: 'select', element: null },
+    { type: 'select', element: null, closes: 'ch3' },
     { type: 'console', id: 'xt-1', name: 'X-Touch', protocol: 'mcu', transport: 'bridge', strips: 8, bankOffset: 0 },
     { type: 'console', id: 'osc-1', name: 'Tablet', protocol: 'osc', transport: 'osc-udp', strips: 16, bankOffset: 24 },
   ])('client accepts %j', (msg) => {
@@ -383,6 +384,11 @@ describe('WebSocket messages', () => {
     { type: 'select', element: 'Ch 3' },
     { type: 'select', element: ['ch1', 'ch2'] },
     { type: 'select', id: cmd, seq: 1, element: 'ch1' },
+    // closes lets go of a selection: never together with one.
+    { type: 'select', element: 'ch3', closes: 'ch3' },
+    { type: 'select', closes: 'ch3' },
+    { type: 'select', element: null, closes: 'Ch 3' },
+    { type: 'select', element: null, closes: null },
     // A registration is not a command either, and carries every field.
     { type: 'console', id: 'xt-1', name: 'X-Touch', protocol: 'mcu', transport: 'bridge', strips: 8 },
     { type: 'console', id: 'xt-1', name: 'X-Touch', protocol: 'mcu', transport: 'bridge', bankOffset: 0 },
@@ -434,6 +440,7 @@ describe('WebSocket messages', () => {
     ['ahead', { type: 'ahead', replica, epoch, revision: 120, lastRevision: 245 }],
     ['selections', { type: 'selections', replica, selections: [{ session: owner, element: 'ch3' }, { session: { ...owner, handle: 'Rk9vYmFyLWJhei1xdXV4LT' }, element: 'pgm20' }] }],
     ['no selections', { type: 'selections', replica, selections: [] }],
+    ['closed selection', { type: 'selections', replica, selections: [{ session: owner, element: 'ch3', closed: true }] }],
     ['presence', { type: 'presence', replica, sessions: [present, { ...present, handle: 'Rk9vYmFyLWJhei1xdXV4LT', kind: 'console', user: 'token', role: 'viewer' }] }],
     ['no presence', { type: 'presence', replica, sessions: [] }],
     ['control request', { type: 'controlRequest', replica, path: '/mixMinus/mm1/interrupt/active', from: owner }],
@@ -486,6 +493,7 @@ describe('WebSocket messages', () => {
     ['ping without replica', { type: 'ping', t: 1 }],
     ['error with a code outside the contract', { type: 'error', replica, code: 500, message: 'oops', commandId: cmd }],
     ['selection of nothing', { type: 'selections', replica, selections: [{ session: owner, element: null }] }],
+    ['selection marked open', { type: 'selections', replica, selections: [{ session: owner, element: 'ch3', closed: false }] }],
     ['selection by a session id', { type: 'selections', replica, selections: [{ session: 'dGFiLTEtc2Vzc2lvbi1pZA', element: 'ch1' }] }],
     ['presence with a principal', { type: 'presence', replica, sessions: [{ ...present, principal: 'alice@example.org' }] }],
     // The session id is a credential and never leaves its client.

@@ -724,6 +724,12 @@ describe('selections and control requests', () => {
     await sleep(300);
     expect(a.messages.slice(aFrom).filter((m) => m.type === 'error')).toEqual([]);
     expect(observer.count('selections', from)).toBe(0);
+    // A SELECT pressed again closes what it selected: a closed entry,
+    // which a select of nothing then drops.
+    a.send({ type: 'select', element: null, closes: 'ch3' });
+    const closed = await observer.next<SelectionsMessage>((m) => m.type === 'selections', from);
+    expect(closed.selections).toEqual([{ session: a.you, element: 'ch3', closed: true }]);
+    from = observer.messages.length;
     a.send({ type: 'select', element: null });
     const cleared = await observer.next<SelectionsMessage>((m) => m.type === 'selections', from);
     expect(cleared.selections).toEqual([]);

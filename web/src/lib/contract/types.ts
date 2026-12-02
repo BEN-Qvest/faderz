@@ -535,6 +535,8 @@ export interface RequestMessage {
 export interface SelectMessage {
   type: 'select';
   element: Id | null;
+  /** Only with element null: the element whose panel a SELECT pressed again closes. */
+  closes?: Id;
 }
 /** Registers a console as this session's, or updates it; not a command, answered only when refused. */
 export interface ConsoleMessage {
@@ -657,6 +659,8 @@ export interface ErrorMessage {
 export interface Selection {
   session: Owner;
   element: Id;
+  /** The session selects nothing: it closed element with a SELECT pressed again. */
+  closed?: true;
 }
 export interface SelectionsMessage {
   type: 'selections';
