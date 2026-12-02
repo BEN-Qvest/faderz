@@ -15,8 +15,15 @@ use crate::mcu::{self, Device, Input, Key, Led};
 use crate::midi::Link;
 use crate::taper;
 
-/// How often a motor fader is moved at most.
-pub const MOTOR_INTERVAL_MS: u64 = 20;
+/// How often the surfaces are brought up to date at least: the pace of
+/// the refresh, blinking LEDs and the clock. A motor step due sooner
+/// wakes the loop sooner.
+pub const FRAME_MS: u64 = 20;
+/// How often a motor fader is moved at most, unless a unit sets its own.
+pub const MOTOR_INTERVAL_MS: u64 = 10;
+/// How long a motor fader takes to a new position, unless a unit sets
+/// its own.
+pub const MOTOR_GLIDE_MS: u64 = 20;
 /// A refused touch held this long asks the holder to give the control up.
 pub const REQUEST_AFTER_MS: u64 = 1000;
 /// After messages from a network surface went missing, a touched fader
@@ -89,6 +96,59 @@ pub struct UnitSpec {
     pub name: String,
     /// The main unit has the master fader; an extender has none.
     pub device: Device,
+    pub motor: Motor,
+}
+
+/// How a unit's motor faders move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Motor {
+    /// A motor fader is moved at most once in this long: one tick.
+    pub interval_ms: u64,
+    /// A new position is reached in even steps, one per tick, over this
+    /// long rounded up to whole ticks; 0 moves the fader there in one.
+    pub glide_ms: u64,
+}
+
+impl Default for Motor {
+    fn default() -> Motor {
+        Motor {
+            interval_ms: MOTOR_INTERVAL_MS,
+            glide_ms: MOTOR_GLIDE_MS,
+        }
+    }
+}
+
+impl Motor {
+    /// The ticks a glide takes.
+    fn steps(self) -> u32 {
+        debug_assert!(self.interval_ms > 0, "a motor tick of 0 ms");
+        u32::try_from(self.glide_ms.div_ceil(self.interval_ms).max(1)).unwrap_or(u32::MAX)
+    }
+}
+
+/// A motor fader on its way from one position to another, in fader
+/// units.
+#[derive(Debug, Clone, Copy)]
+struct Glide {
+    from: u16,
+    to: u16,
+    /// Steps taken of `steps`.
+    step: u32,
+    steps: u32,
+}
+
+impl Glide {
+    /// The position of the next step; the last one is `to` exactly.
+    fn next(&mut self) -> u16 {
+        self.step += 1;
+        let (from, to) = (f64::from(self.from), f64::from(self.to));
+        let at = from + (to - from) * f64::from(self.step) / f64::from(self.steps);
+        at.round() as u16
+    }
+
+    fn done(&self) -> bool {
+        self.step >= self.steps
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +161,8 @@ struct Touch {
     requested: bool,
     /// Since when the touch may have been let go unseen.
     suspect: Option<u64>,
+    /// Where the surface last said the fader is.
+    at: Option<u16>,
 }
 
 /// A duck key held down.
@@ -147,8 +209,13 @@ fn hold_path(duck: &str) -> String {
 
 #[derive(Debug, Default)]
 struct Shown {
+    /// The position each motor fader was last sent.
     faders: [Option<u16>; 9],
+    /// When each motor fader last took a step.
     moved_at: [Option<u64>; 9],
+    glides: [Option<Glide>; 9],
+    /// Motor faders whose position goes out again, unmoved.
+    refresh_faders: [bool; 9],
     leds: HashMap<u8, Led>,
     rings: [Option<u8>; 8],
     meters: [Option<u8>; 8],
@@ -162,6 +229,19 @@ struct Shown {
 }
 
 impl Shown {
+    /// Forgets all the unit shows, so the next render sends all of it
+    /// again; the motors are sent the positions they were last sent and
+    /// keep gliding.
+    fn forget_all(&mut self) {
+        *self = Shown {
+            faders: self.faders,
+            moved_at: self.moved_at,
+            glides: self.glides,
+            refresh_faders: [true; 9],
+            ..Shown::default()
+        };
+    }
+
     /// Forgets refresh step `step` of what the unit shows, so the next
     /// render sends that part again; `ducks` are the unit's duck keys.
     fn forget(&mut self, step: usize, ducks: &[u8]) {
@@ -170,7 +250,7 @@ impl Shown {
             let strip = step / STRIP_PARTS;
             let s = strip as u8;
             match step % STRIP_PARTS {
-                0 => self.faders[strip] = None,
+                0 => self.refresh_faders[strip] = true,
                 1 => {
                     for key in [Key::Rec(s), Key::Solo(s), Key::Mute(s), Key::Select(s)] {
                         self.leds.remove(&key.note());
@@ -190,7 +270,7 @@ impl Shown {
             self.timecode = [None; mcu::TIMECODE_DIGITS];
             return;
         }
-        self.faders[usize::from(mcu::MASTER)] = None;
+        self.refresh_faders[usize::from(mcu::MASTER)] = true;
         self.colours = None;
         for note in ducks {
             self.leds.remove(note);
@@ -210,6 +290,50 @@ struct Unit {
     /// When the unit is sent all it shows again while it settles.
     resends: Vec<u64>,
     shown: Shown,
+}
+
+impl Unit {
+    /// The position to send untouched motor fader `s` now, on its way to
+    /// `target`: a glide from the position last sent, restarted when the
+    /// target changes, one step per tick; the position last sent again
+    /// when it is to be refreshed.
+    fn motor_step(&mut self, s: usize, target: u16, now: u64) -> Option<u16> {
+        let shown = &mut self.shown;
+        let Some(at) = shown.faders[s] else {
+            // Where the motor is is unknown: straight to the target.
+            shown.faders[s] = Some(target);
+            shown.moved_at[s] = Some(now);
+            shown.glides[s] = None;
+            shown.refresh_faders[s] = false;
+            return Some(target);
+        };
+        if shown.glides[s].map_or(at, |g| g.to) != target {
+            shown.glides[s] = (target != at).then_some(Glide {
+                from: at,
+                to: target,
+                step: 0,
+                steps: self.spec.motor.steps(),
+            });
+        }
+        let due = shown.moved_at[s].is_none_or(|t| now >= t + self.spec.motor.interval_ms);
+        if due && let Some(g) = &mut shown.glides[s] {
+            let p = g.next();
+            if g.done() {
+                shown.glides[s] = None;
+            }
+            shown.moved_at[s] = Some(now);
+            if p != at || shown.refresh_faders[s] {
+                shown.faders[s] = Some(p);
+                shown.refresh_faders[s] = false;
+                return Some(p);
+            }
+        }
+        if shown.refresh_faders[s] {
+            shown.refresh_faders[s] = false;
+            return Some(at);
+        }
+        None
+    }
 }
 
 pub struct Surface {
@@ -481,7 +605,7 @@ impl Surface {
     /// Unit `unit` lost what it showed (a new session, or messages lost
     /// on the way): the next render sends it everything again.
     pub fn resend(&mut self, unit: usize) {
-        self.units[unit].shown = Shown::default();
+        self.units[unit].shown.forget_all();
     }
 
     /// Unit `unit` went away or came back as a new session: what its
@@ -562,30 +686,40 @@ impl Surface {
                     return;
                 };
                 engine.touch(&path, now);
-                self.units[unit].touches[usize::from(strip)] = Some(Touch {
+                let u = &mut self.units[unit];
+                u.touches[usize::from(strip)] = Some(Touch {
                     path,
                     refused: None,
                     since: now,
                     requested: false,
                     suspect: None,
+                    at: None,
                 });
+                u.shown.glides[usize::from(strip)] = None;
             }
             Input::Touch { strip, down: false } => {
                 let u = &mut self.units[unit];
-                if let Some(t) = u.touches[usize::from(strip)].take()
+                let s = usize::from(strip);
+                let touch = u.touches[s].take();
+                if let Some(t) = &touch
                     && t.refused.is_none()
                 {
                     engine.release(&t.path, now);
                 }
-                // The motor goes to the value shown once let go.
-                u.shown.faders[usize::from(strip)] = None;
-                u.shown.moved_at[usize::from(strip)] = None;
+                // Let go, the motor holds the fader where the hand left
+                // it, then glides to the value shown; from the position
+                // last sent when the surface never said where that is.
+                u.shown.faders[s] = touch.and_then(|t| t.at).or(u.shown.faders[s]);
+                u.shown.moved_at[s] = None;
+                u.shown.glides[s] = None;
+                u.shown.refresh_faders[s] = true;
             }
             // A fader that moves without a touch is a motor's echo or a
             // surface without touch sense: never written.
             Input::Fader { strip, value } => {
                 if let Some(t) = &mut self.units[unit].touches[usize::from(strip)] {
                     t.suspect = None;
+                    t.at = Some(value);
                     if t.refused.is_none() {
                         engine.set(&t.path, json!(taper::fader_to_db(value)), now);
                     }
@@ -814,7 +948,7 @@ impl Surface {
         for u in &mut self.units {
             if u.resends.iter().any(|&at| now >= at) {
                 u.resends.retain(|&at| now < at);
-                u.shown = Shown::default();
+                u.shown.forget_all();
             }
         }
         if now >= self.refresh_at {
@@ -919,12 +1053,9 @@ impl Surface {
                     continue;
                 }
                 if u.touches[s].is_none()
-                    && u.shown.faders[s] != Some(v.fader)
-                    && u.shown.moved_at[s].is_none_or(|t| now >= t + MOTOR_INTERVAL_MS)
+                    && let Some(p) = u.motor_step(s, v.fader, now)
                 {
-                    out.push((i, mcu::fader(s as u8, v.fader)));
-                    u.shown.faders[s] = Some(v.fader);
-                    u.shown.moved_at[s] = Some(now);
+                    out.push((i, mcu::fader(s as u8, p)));
                 }
                 if s == usize::from(mcu::MASTER) {
                     continue;
@@ -1014,6 +1145,18 @@ impl Surface {
             }
         }
         out
+    }
+
+    /// When the surfaces are rendered next at the latest: a motor step
+    /// due, else one frame from `now`.
+    pub fn next_motor(&self, now: u64) -> u64 {
+        let due = self.units.iter().flat_map(|u| {
+            (0..u.touches.len())
+                .filter(|&s| u.touches[s].is_none() && u.shown.glides[s].is_some())
+                .filter_map(|s| u.shown.moved_at[s])
+                .map(|t| t + u.spec.motor.interval_ms)
+        });
+        due.fold(now + FRAME_MS, u64::min)
     }
 
     /// While a duck key of unit `unit` is down, line 2 of its scribble

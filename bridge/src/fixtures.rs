@@ -9,7 +9,7 @@ use crate::engine::tests::{engine, sent};
 use crate::engine::{Action, Engine};
 use crate::mcu::Device;
 use crate::meters::Layout;
-use crate::surface::{Surface, UnitSpec};
+use crate::surface::{Motor, Surface, UnitSpec};
 
 fn hex(text: &str) -> Vec<u8> {
     text.split_whitespace()
@@ -66,6 +66,7 @@ impl Replay {
             id: "xt".into(),
             name: "X-Touch".into(),
             device: Device::Main,
+            motor: Motor::default(),
         };
         let surface = Surface::new(vec![unit], None).without_refresh();
         surface.register(&mut engine, 0);

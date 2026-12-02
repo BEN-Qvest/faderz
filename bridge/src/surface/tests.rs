@@ -13,6 +13,7 @@ fn units(n: usize) -> Vec<UnitSpec> {
             } else {
                 Device::Extender
             },
+            motor: Motor::default(),
         })
         .collect()
 }
@@ -842,11 +843,13 @@ fn a_duck_held_on_two_x_touches_is_let_go_with_the_last_key() {
             id: "a".into(),
             name: "A".into(),
             device: Device::Main,
+            motor: Motor::default(),
         },
         UnitSpec {
             id: "b".into(),
             name: "B".into(),
             device: Device::Main,
+            motor: Motor::default(),
         },
     ];
     let mut s = Surface::new(two, None);
@@ -1815,4 +1818,333 @@ fn the_x_touch_shows_the_time_of_day_and_sends_only_the_digits_that_change() {
         timecode(&dark.render(&e, 0), 0).is_empty(),
         "no clock unless one is configured"
     );
+}
+
+/// One X-Touch whose motors move by `motor`.
+fn unit_with(motor: Motor) -> Vec<UnitSpec> {
+    let mut u = units(1);
+    u[0].motor = motor;
+    u
+}
+
+/// Faderz sets strip 1's fader to `db` in state `revision`; its motor
+/// position.
+fn fader_to(e: &mut Engine, revision: u64, db: f64) -> u16 {
+    delta(
+        e,
+        revision,
+        json!([{ "path": "/channels/ch1/fader", "value": db }]),
+        json!([]),
+    );
+    taper::db_to_fader(db)
+}
+
+/// The positions motor fader `strip` is sent in `out`.
+fn motor(out: &[(usize, Vec<u8>)], strip: u8) -> Vec<u16> {
+    out.iter()
+        .filter(|(_, m)| m[0] == 0xe0 | strip)
+        .map(|(_, m)| u16::from(m[1]) | u16::from(m[2]) << 7)
+        .collect()
+}
+
+/// Renders every millisecond from `from` to `to`, both included: when
+/// and where motor fader `strip` was sent.
+fn ride(s: &mut Surface, e: &Engine, strip: u8, from: u64, to: u64) -> Vec<(u64, u16)> {
+    (from..=to)
+        .flat_map(|t| {
+            motor(&s.render(e, t), strip)
+                .into_iter()
+                .map(move |p| (t, p))
+        })
+        .collect()
+}
+
+#[test]
+fn a_new_target_between_ticks_is_glided_to_in_even_steps_landing_on_it() {
+    let mut e = live(1);
+    // 40 ms at 10 ms: four steps.
+    let mut s = Surface::new(
+        unit_with(Motor {
+            interval_ms: 10,
+            glide_ms: 40,
+        }),
+        None,
+    )
+    .without_refresh();
+    assert_eq!(motor(&s.render(&e, 0), 0), vec![0]);
+    // 3 ms after the last motor message: the first step waits for the
+    // tick, as a jump did, but no step is ever larger than a quarter.
+    let to = fader_to(&mut e, 6, 0.0);
+    let got = ride(&mut s, &e, 0, 3, 100);
+    let at: Vec<u64> = got.iter().map(|(t, _)| *t).collect();
+    assert_eq!(at, vec![10, 20, 30, 40], "one step per tick");
+    let mut last = 0;
+    let steps: Vec<u16> = got
+        .iter()
+        .map(|&(_, p)| {
+            let step = p - last;
+            last = p;
+            step
+        })
+        .collect();
+    assert!(
+        steps.iter().max().unwrap() - steps.iter().min().unwrap() <= 1,
+        "even steps: {steps:?}"
+    );
+    assert_eq!(got.last().unwrap().1, to, "exactly on the target");
+}
+
+#[test]
+fn by_default_a_motor_ticks_every_10_ms_and_glides_over_two_ticks() {
+    let mut e = live(1);
+    let mut s = Surface::new(units(1), None).without_refresh();
+    s.render(&e, 0);
+    // Long after the last step: the first goes at once.
+    let to = fader_to(&mut e, 6, 0.0);
+    assert_eq!(
+        ride(&mut s, &e, 0, 50, 100),
+        vec![(50, (f64::from(to) / 2.0).round() as u16), (60, to)]
+    );
+}
+
+#[test]
+fn without_a_glide_the_motor_jumps_to_the_target_on_the_next_tick() {
+    let mut e = live(1);
+    let mut s = Surface::new(
+        unit_with(Motor {
+            interval_ms: 10,
+            glide_ms: 0,
+        }),
+        None,
+    )
+    .without_refresh();
+    s.render(&e, 0);
+    let to = fader_to(&mut e, 6, 0.0);
+    assert_eq!(ride(&mut s, &e, 0, 3, 100), vec![(10, to)]);
+}
+
+#[test]
+fn a_motor_interval_of_a_unit_s_own_is_kept() {
+    let mut e = live(1);
+    let mut s = Surface::new(
+        unit_with(Motor {
+            interval_ms: 30,
+            glide_ms: 0,
+        }),
+        None,
+    )
+    .without_refresh();
+    s.render(&e, 0);
+    let to = fader_to(&mut e, 6, 0.0);
+    assert_eq!(ride(&mut s, &e, 0, 1, 100), vec![(30, to)]);
+}
+
+#[test]
+fn the_loop_wakes_every_frame_and_sooner_only_for_a_motor_step_due() {
+    let mut e = live(1);
+    let mut s = Surface::new(
+        unit_with(Motor {
+            interval_ms: 5,
+            glide_ms: 10,
+        }),
+        None,
+    )
+    .without_refresh();
+    s.render(&e, 0);
+    // Nothing glides: the refresh, blinking and the clock keep the frame
+    // pace whatever the motor tick.
+    assert_eq!(s.next_motor(3), 3 + FRAME_MS);
+    fader_to(&mut e, 6, 0.0);
+    s.render(&e, 3);
+    assert_eq!(s.next_motor(3), 5, "the step due at 5");
+    s.render(&e, 5);
+    assert_eq!(s.next_motor(5), 10, "the last step due at 10");
+    s.render(&e, 10);
+    assert_eq!(s.next_motor(10), 10 + FRAME_MS, "landed: the frame again");
+}
+
+#[test]
+fn a_new_target_mid_glide_starts_again_from_the_position_last_sent() {
+    let mut e = live(1);
+    let mut s = Surface::new(units(1), None).without_refresh();
+    s.render(&e, 0);
+    let a = fader_to(&mut e, 6, 0.0);
+    let half = |from: u16, to: u16| {
+        (f64::from(from) + (f64::from(to) - f64::from(from)) / 2.0).round() as u16
+    };
+    let p1 = half(0, a);
+    assert_eq!(ride(&mut s, &e, 0, 1, 11), vec![(10, p1)]);
+    let b = fader_to(&mut e, 7, -40.0);
+    assert_ne!(b, p1);
+    assert_eq!(
+        ride(&mut s, &e, 0, 12, 100),
+        vec![(20, half(p1, b)), (30, b)]
+    );
+}
+
+#[test]
+fn a_touched_motor_is_never_moved_and_glides_to_the_state_once_let_go() {
+    let mut e = live(1);
+    let mut s = Surface::new(units(1), None);
+    s.render(&e, 0);
+    // Someone else holds the fader: the touch writes nothing, so the
+    // state stays theirs while the hand moves the fader to 4096.
+    s.input(0, &[0x90, 104, 0x7f], &mut e, 1);
+    let owner = json!({ "principal": "ana", "handle": "aaaaaaaaaaaaaaaaaaaaaa", "kind": "ui", "connection": "c" });
+    s.event(
+        &Event::Refused {
+            path: "/channels/ch1/fader".into(),
+            owner,
+        },
+        &mut e,
+        2,
+    );
+    s.input(0, &[0xe0, 0, 0x20], &mut e, 3);
+    let to = fader_to(&mut e, 6, 0.0);
+    let mut held = Vec::new();
+    for t in 4..6000 {
+        s.tick(&mut e, t);
+        held.extend(motor(&s.render(&e, t), 0));
+    }
+    assert!(held.is_empty(), "no motor message while touched: {held:?}");
+    s.input(0, &[0x90, 104, 0], &mut e, 6000);
+    let half = (f64::from(4096_u16) + (f64::from(to) - 4096.0) / 2.0).round() as u16;
+    assert_eq!(
+        ride(&mut s, &e, 0, 6000, 6050),
+        vec![(6000, half), (6010, to)],
+        "from where the hand left it"
+    );
+}
+
+#[test]
+fn the_refresh_resends_the_position_last_sent_and_leaves_a_glide_alone() {
+    let mut e = live(1);
+    let mut s = Surface::new(units(1), None);
+    s.render(&e, 0);
+    let to = fader_to(&mut e, 6, 0.0);
+    let p1 = (f64::from(to) / 2.0).round() as u16;
+    assert_eq!(motor(&s.render(&e, 10), 0), vec![p1]);
+    // The first refresh step is strip 1's fader: mid-glide it goes again
+    // where it was sent, not to the target.
+    s.tick(&mut e, 12);
+    assert_eq!(motor(&s.render(&e, 12), 0), vec![p1]);
+    assert_eq!(ride(&mut s, &e, 0, 13, 50), vec![(20, to)]);
+}
+
+#[test]
+fn a_glide_moves_one_way_in_steps_differing_by_at_most_one_and_lands_on_its_target() {
+    let ends = [0, 1, 2, 8191, 16383];
+    for from in ends {
+        for to in ends {
+            for steps in 1..=40 {
+                let mut g = Glide {
+                    from,
+                    to,
+                    step: 0,
+                    steps,
+                };
+                let mut at = vec![from];
+                while !g.done() {
+                    at.push(g.next());
+                }
+                let case = format!("{from} to {to} in {steps}: {at:?}");
+                assert_eq!(at.len() as u32, steps + 1, "{case}");
+                assert_eq!(*at.last().unwrap(), to, "{case}");
+                let sizes: Vec<i32> = (at.windows(2))
+                    .map(|w| i32::from(w[1]) - i32::from(w[0]))
+                    .collect();
+                assert!(
+                    sizes
+                        .iter()
+                        .all(|d| d.signum() * (i32::from(to) - i32::from(from)).signum() >= 0),
+                    "monotone: {case}"
+                );
+                let abs = sizes.iter().map(|d| d.abs());
+                assert!(
+                    abs.clone().max().unwrap() - abs.min().unwrap() <= 1,
+                    "even: {case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_resend_mid_glide_sends_the_position_last_sent_and_the_glide_goes_on() {
+    let mut e = live(1);
+    // 200 ms at 10 ms: twenty steps.
+    let mut s = Surface::new(
+        unit_with(Motor {
+            interval_ms: 10,
+            glide_ms: 200,
+        }),
+        None,
+    )
+    .without_refresh();
+    // A new session: everything again now and at RESEND_AFTER_MS.
+    s.reconnected(0, &mut e, 0);
+    s.render(&e, 0);
+    let to = fader_to(&mut e, 6, 0.0);
+    let mut got = Vec::new();
+    for t in 155..=400 {
+        if t == 222 {
+            // The surface lost what it was sent.
+            s.resend(0);
+        }
+        s.tick(&mut e, t);
+        got.extend(motor(&s.render(&e, t), 0).into_iter().map(|p| (t, p)));
+    }
+    let at = |t: u64| got.iter().find(|(x, _)| *x == t).map(|(_, p)| *p);
+    let mut times: Vec<u64> = (155..=345).step_by(10).collect();
+    times.extend([222, 300]);
+    times.sort_unstable();
+    assert_eq!(got.iter().map(|(t, _)| *t).collect::<Vec<_>>(), times);
+    assert_eq!(at(222), at(215), "a resend sends the position last sent");
+    assert_eq!(at(300), at(295), "so does the one the new session set");
+    assert_eq!(got.last(), Some(&(345, to)), "the glide goes on to its end");
+}
+
+#[test]
+fn let_go_without_a_reported_move_the_motor_glides_from_the_position_last_sent() {
+    let mut e = live(1);
+    let mut s = Surface::new(units(1), None).without_refresh();
+    let p0 = motor(&s.render(&e, 0), 0)[0];
+    s.input(0, &[0x90, 104, 0x7f], &mut e, 1);
+    let to = fader_to(&mut e, 6, 0.0);
+    assert_ne!(to, p0);
+    s.input(0, &[0x90, 104, 0], &mut e, 100);
+    let half = (f64::from(p0) + (f64::from(to) - f64::from(p0)) / 2.0).round() as u16;
+    assert_eq!(ride(&mut s, &e, 0, 100, 150), vec![(100, half), (110, to)]);
+}
+
+#[test]
+fn the_master_fader_glides_as_a_strip_does() {
+    let mut e = live(1);
+    // A control on no strip, so no strip's glide stands in for it.
+    let mut s = Surface::new(units(1), Some("/monitor/level".into())).without_refresh();
+    let p0 = motor(&s.render(&e, 0), mcu::MASTER)[0];
+    delta(
+        &mut e,
+        6,
+        json!([{ "path": "/monitor/level", "value": 0.0 }]),
+        json!([]),
+    );
+    let to = taper::db_to_fader(0.0);
+    let half = (f64::from(p0) + (f64::from(to) - f64::from(p0)) / 2.0).round() as u16;
+    let out = s.render(&e, 50);
+    assert_eq!(motor(&out, mcu::MASTER), vec![half]);
+    assert!(motor(&out, 0).is_empty(), "strip 1 stays");
+    assert_eq!(s.next_motor(50), 60, "its step wakes the loop");
+    assert_eq!(ride(&mut s, &e, mcu::MASTER, 51, 100), vec![(60, to)]);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "a motor tick of 0 ms")]
+fn a_motor_tick_of_0_ms_is_caught() {
+    Motor {
+        interval_ms: 0,
+        glide_ms: 20,
+    }
+    .steps();
 }
