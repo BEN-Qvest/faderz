@@ -179,6 +179,10 @@ nothing commits, TALK starts no talk.
 - Dragging a fader with Shift or Ctrl held is fine travel; the FINE key
   in the bank bar latches fine travel for faders and pans on touch
   screens.
+- A fader cap moved from elsewhere, by another screen, a surface or a
+  scene recall, glides to each new value over 50 ms; a fader this
+  screen drags or steps follows at once. When the system asks for
+  reduced motion, every cap jumps.
 - The mute of an output (bus, aux, mix-minus) needs a 0.5 s hold, by
   pointer, Space or Enter; one press unmutes. Channel mutes take one
   press.
