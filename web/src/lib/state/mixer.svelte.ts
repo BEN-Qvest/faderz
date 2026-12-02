@@ -79,18 +79,13 @@ export class MixerStore {
   /** What every session has selected, this one included. */
   selections = $state.raw<Selection[]>([]);
   /**
-   * The latest element a control surface signed in as this screen's
-   * principal selected with its SELECT key: the screen opens its panel.
-   * A new object per selection; a surface dropping or leaving its
-   * selection closes nothing.
+   * The latest SELECT press of a control surface signed in as this
+   * screen's principal: on an element, the screen opens its panel; again
+   * on it (closed), the screen closes its panel if it shows that element.
+   * A new object per press; a surface dropping or leaving its selection
+   * changes nothing.
    */
-  surfaceSelect = $state.raw<{ element: string } | null>(null);
-  /**
-   * The latest element such a surface closed with its SELECT key pressed
-   * again: the screen closes its panel if it shows that element. A new
-   * object per close.
-   */
-  surfaceClose = $state.raw<{ element: string } | null>(null);
+  surface = $state.raw<{ element: string; closed: boolean } | null>(null);
   /**
    * FOLLOW on this screen: its strips follow the first surface's bank and,
    * while every session is anonymous, its panel follows surfaces' SELECT.
@@ -246,7 +241,7 @@ export class MixerStore {
     return true;
   }
 
-  /** Notes the change of a surface's selection that `surfaceSelect` or `surfaceClose` carries. */
+  /** Notes the change of a surface's selection that `surface` carries. */
   private followSurfaces(list: Selection[]): void {
     const you = this.status.you;
     if (!you) return;
@@ -257,9 +252,7 @@ export class MixerStore {
     });
     this.surfaces = now;
     // While every session is anonymous, everyone in the room is the same user: then only with FOLLOW on.
-    if (!changed || !(this.follow || you.principal !== 'anonymous')) return;
-    if (changed.closed) this.surfaceClose = { element: changed.element };
-    else this.surfaceSelect = { element: changed.element };
+    if (changed && (this.follow || you.principal !== 'anonymous')) this.surface = { element: changed.element, closed: !!changed.closed };
   }
 
   /** Tells other screens what this one has selected; not a write, so sent while locked too. */

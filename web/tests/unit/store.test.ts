@@ -171,71 +171,71 @@ describe('mixer store: a surface of the same principal', () => {
   it('is followed when it selects, and its selection dropped or gone closes nothing', () => {
     const s = signedIn();
     s.apply(patch(0, { selections: [{ session: desk('ben'), element: 'ch2' }] }));
-    expect(s.surfaceSelect).toEqual({ element: 'ch2' });
-    const first = s.surfaceSelect;
+    expect(s.surface).toEqual({ element: 'ch2', closed: false });
+    const first = s.surface;
     // The same selections again, as after this screen follows: no change.
     s.apply(patch(0, { selections: [{ session: desk('ben'), element: 'ch2' }, { session: BEN, element: 'ch2' }] }));
-    expect(s.surfaceSelect).toBe(first);
+    expect(s.surface).toBe(first);
     // The surface let go of it, or left: the panel stays.
     s.apply(patch(0, { selections: [{ session: BEN, element: 'ch2' }] }));
-    expect(s.surfaceSelect).toBe(first);
+    expect(s.surface).toBe(first);
     // It selects again, the same element: the screen follows anew.
     s.apply(patch(0, { selections: [{ session: desk('ben'), element: 'ch2' }] }));
-    expect(s.surfaceSelect).toEqual({ element: 'ch2' });
-    expect(s.surfaceSelect).not.toBe(first);
+    expect(s.surface).toEqual({ element: 'ch2', closed: false });
+    expect(s.surface).not.toBe(first);
   });
 
   it('closes the panel when it presses SELECT again, not when it drops or leaves its selection', () => {
     const s = signedIn();
     s.apply(patch(0, { selections: [{ session: desk('ben'), element: 'ch2' }] }));
-    expect(s.surfaceClose).toBeNull();
+    expect(s.surface).toEqual({ element: 'ch2', closed: false });
     // SELECT pressed again: a closed entry.
     s.apply(patch(0, { selections: [{ session: desk('ben'), element: 'ch2', closed: true }] }));
-    expect(s.surfaceClose).toEqual({ element: 'ch2' });
-    const first = s.surfaceClose;
+    expect(s.surface).toEqual({ element: 'ch2', closed: true });
+    const first = s.surface;
     // The same closed entry again, as after this screen closed: no change.
     s.apply(patch(0, { selections: [{ session: desk('ben'), element: 'ch2', closed: true }] }));
-    expect(s.surfaceClose).toBe(first);
+    expect(s.surface).toBe(first);
     // Dropped or gone, it closes nothing.
     s.apply(patch(0, { selections: [] }));
+    expect(s.surface).toBe(first);
     s.apply(patch(0, { selections: [{ session: desk('ben'), element: 'ch3' }] }));
     s.apply(patch(0, { selections: [] }));
-    expect(s.surfaceClose).toBe(first);
-    expect(s.surfaceSelect).toEqual({ element: 'ch3' });
+    expect(s.surface).toEqual({ element: 'ch3', closed: false });
     // Closed again, now ch3, straight from its selection: a new close.
     s.apply(patch(0, { selections: [{ session: desk('ben'), element: 'ch3' }] }));
     s.apply(patch(0, { selections: [{ session: desk('ben'), element: 'ch3', closed: true }] }));
-    expect(s.surfaceClose).toEqual({ element: 'ch3' });
-    expect(s.surfaceClose).not.toBe(first);
+    expect(s.surface).toEqual({ element: 'ch3', closed: true });
+    expect(s.surface).not.toBe(first);
     // A closed entry of a screen or another principal closes nothing.
-    const last = s.surfaceClose;
+    const last = s.surface;
     s.apply(patch(0, { selections: [{ session: desk('ana'), element: 'ch4', closed: true }, { session: { ...BEN, handle: 'other-screen-handle-00', kind: 'ui' }, element: 'ch4', closed: true }] }));
-    expect(s.surfaceClose).toBe(last);
+    expect(s.surface).toBe(last);
   });
 
   it('closes the panel of an anonymous screen only with FOLLOW on', () => {
     const { s } = store();
     s.apply(patch(0, { status: { ...LIVE, session: SESSION, handle: ME.handle, you: ME } }));
     s.apply(patch(0, { selections: [{ session: desk('anonymous'), element: 'ch2', closed: true }] }));
-    expect(s.surfaceClose).toBeNull();
+    expect(s.surface).toBeNull();
     s.follow = true;
     s.apply(patch(0, { selections: [{ session: desk('anonymous'), element: 'ch3', closed: true }] }));
-    expect(s.surfaceClose).toEqual({ element: 'ch3' });
+    expect(s.surface).toEqual({ element: 'ch3', closed: true });
   });
 
   it('is followed by an anonymous screen only with FOLLOW on', () => {
     const { s } = store();
     s.apply(patch(0, { status: { ...LIVE, session: SESSION, handle: ME.handle, you: ME } }));
     s.apply(patch(0, { selections: [{ session: desk('anonymous'), element: 'ch2' }] }));
-    expect(s.surfaceSelect).toBeNull();
+    expect(s.surface).toBeNull();
     s.follow = true;
     s.apply(patch(0, { selections: [{ session: desk('anonymous'), element: 'ch3' }] }));
-    expect(s.surfaceSelect).toEqual({ element: 'ch3' });
+    expect(s.surface).toEqual({ element: 'ch3', closed: false });
   });
 
   it('is the only kind followed: screens and other principals are not', () => {
     const s = signedIn();
     s.apply(patch(0, { selections: [{ session: desk('ana'), element: 'ch2' }, { session: { ...BEN, handle: 'other-screen-handle-00', kind: 'ui' }, element: 'ch3' }] }));
-    expect(s.surfaceSelect).toBeNull();
+    expect(s.surface).toBeNull();
   });
 });

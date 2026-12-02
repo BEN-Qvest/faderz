@@ -1499,6 +1499,29 @@ test('SELECT on a surface opens the panel on every following screen, and no scre
   await page.waitForTimeout(500);
   await expect(guest1(second)).toBeVisible();
   await expect(guest2(page)).toBeVisible();
+  // SELECT pressed again closes the panel only on the screens showing that
+  // element. Focus inside the closed panel goes to its strip's head; focus
+  // elsewhere stays where it is.
+  const again = await RawClient.open(baseURL!, 'console');
+  try {
+    await second.bringToFront();
+    await guest1(second).getByRole('radio').first().focus();
+    again.send({ type: 'select', element: null, closes: 'ch3' });
+    await expect(guest1(second)).toHaveCount(0);
+    await expect(second.locator('[data-channel="ch3"] .head')).toBeFocused();
+    await page.waitForTimeout(500);
+    await expect(guest2(page)).toBeVisible();
+    await page.bringToFront();
+    const follow = page.getByRole('button', { name: 'FOLLOW' });
+    await follow.focus();
+    again.send({ type: 'select', element: null, closes: 'ch4' });
+    await expect(guest2(page)).toHaveCount(0);
+    // The focus would move a frame after the panel closed.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await expect(follow).toBeFocused();
+  } finally {
+    again.close();
+  }
   await second.close();
 });
 

@@ -58,15 +58,15 @@
   let section = $state<string | null>(null);
   // Other screens mark what this one has selected.
   $effect(() => mixer.select(selected));
-  // SELECT on a surface signed in as the same user opens that panel here too.
+  // SELECT on a surface signed in as the same user opens that panel here
+  // too; pressed again there, it closes the panel here if it shows that element.
   $effect(() => {
-    const s = mixer.surfaceSelect;
-    if (s) untrack(() => select(s.element));
-  });
-  // SELECT pressed again there closes the panel here if it shows that element.
-  $effect(() => {
-    const s = mixer.surfaceClose;
-    if (s && untrack(() => selected) === s.element) untrack(() => close(false));
+    const s = mixer.surface;
+    if (!s) return;
+    untrack(() => {
+      if (!s.closed) select(s.element);
+      else if (selected === s.element) close(false);
+    });
   });
 
   /** Moves focus to a region; on a narrow screen the masters open first. */
