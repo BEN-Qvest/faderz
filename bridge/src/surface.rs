@@ -15,6 +15,10 @@ use crate::mcu::{self, Device, Input, Key, Led};
 use crate::midi::Link;
 use crate::taper;
 
+/// How often the surfaces are brought up to date at least: the pace of
+/// the refresh, blinking LEDs and the clock. A motor step due sooner
+/// wakes the loop sooner.
+pub const FRAME_MS: u64 = 20;
 /// How often a motor fader is moved at most, unless a unit sets its own.
 pub const MOTOR_INTERVAL_MS: u64 = 10;
 /// How long a motor fader takes to a new position, unless a unit sets
@@ -117,6 +121,7 @@ impl Default for Motor {
 impl Motor {
     /// The ticks a glide takes.
     fn steps(self) -> u32 {
+        debug_assert!(self.interval_ms > 0, "a motor tick of 0 ms");
         u32::try_from(self.glide_ms.div_ceil(self.interval_ms).max(1)).unwrap_or(u32::MAX)
     }
 }
@@ -702,9 +707,9 @@ impl Surface {
                     engine.release(&t.path, now);
                 }
                 // Let go, the motor holds the fader where the hand left
-                // it, then glides to the value shown; straight there when
-                // the surface never said where that is.
-                u.shown.faders[s] = touch.and_then(|t| t.at);
+                // it, then glides to the value shown; from the position
+                // last sent when the surface never said where that is.
+                u.shown.faders[s] = touch.and_then(|t| t.at).or(u.shown.faders[s]);
                 u.shown.moved_at[s] = None;
                 u.shown.glides[s] = None;
                 u.shown.refresh_faders[s] = true;
@@ -1135,19 +1140,15 @@ impl Surface {
     }
 
     /// When the surfaces are rendered next at the latest: a motor step
-    /// due, else one tick of the fastest unit from `now`.
+    /// due, else one frame from `now`.
     pub fn next_motor(&self, now: u64) -> u64 {
-        let tick = (self.units.iter())
-            .map(|u| now + u.spec.motor.interval_ms)
-            .min()
-            .unwrap_or(now + MOTOR_INTERVAL_MS);
         let due = self.units.iter().flat_map(|u| {
             (0..u.touches.len())
                 .filter(|&s| u.touches[s].is_none() && u.shown.glides[s].is_some())
                 .filter_map(|s| u.shown.moved_at[s])
                 .map(|t| t + u.spec.motor.interval_ms)
         });
-        due.fold(tick, u64::min)
+        due.fold(now + FRAME_MS, u64::min)
     }
 
     /// While a duck key of unit `unit` is down, line 2 of its scribble
