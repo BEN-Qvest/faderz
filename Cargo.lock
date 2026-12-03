@@ -1664,7 +1664,7 @@ dependencies = [
 [[package]]
 name = "mxl"
 version = "0.1.0"
-source = "git+https://github.com/dmf-mxl/mxl?rev=8f3f1096e804bfb822eb959cdf2fc23199a7d15d#8f3f1096e804bfb822eb959cdf2fc23199a7d15d"
+source = "git+https://github.com/dmf-mxl/mxl?tag=v1.1.0#8f3f1096e804bfb822eb959cdf2fc23199a7d15d"
 dependencies = [
  "libloading",
  "mxl-sys",
@@ -1677,7 +1677,7 @@ dependencies = [
 [[package]]
 name = "mxl-sys"
 version = "0.1.0"
-source = "git+https://github.com/dmf-mxl/mxl?rev=8f3f1096e804bfb822eb959cdf2fc23199a7d15d#8f3f1096e804bfb822eb959cdf2fc23199a7d15d"
+source = "git+https://github.com/dmf-mxl/mxl?tag=v1.1.0#8f3f1096e804bfb822eb959cdf2fc23199a7d15d"
 dependencies = [
  "bindgen",
  "cmake",
@@ -2453,8 +2453,8 @@ dependencies = [
 
 [[package]]
 name = "samplez"
-version = "0.28.0"
-source = "git+https://github.com/danielclasen/samplez?tag=v0.28.0#9416cb2844c0faa07d08b45dd70f22ae89336eb1"
+version = "0.28.2"
+source = "git+https://github.com/danielclasen/samplez?tag=v0.28.2#8dd8a4436b4e55b3a0505baae059a4576e622524"
 dependencies = [
  "libc",
  "mxl-sys",
@@ -2468,8 +2468,8 @@ dependencies = [
 
 [[package]]
 name = "samplez-dsp"
-version = "0.28.0"
-source = "git+https://github.com/danielclasen/samplez?tag=v0.28.0#9416cb2844c0faa07d08b45dd70f22ae89336eb1"
+version = "0.28.2"
+source = "git+https://github.com/danielclasen/samplez?tag=v0.28.2#8dd8a4436b4e55b3a0505baae059a4576e622524"
 dependencies = [
  "libm",
  "serde",
@@ -2477,8 +2477,8 @@ dependencies = [
 
 [[package]]
 name = "samplez-mxl"
-version = "0.28.0"
-source = "git+https://github.com/danielclasen/samplez?tag=v0.28.0#9416cb2844c0faa07d08b45dd70f22ae89336eb1"
+version = "0.28.2"
+source = "git+https://github.com/danielclasen/samplez?tag=v0.28.2#8dd8a4436b4e55b3a0505baae059a4576e622524"
 dependencies = [
  "mxl",
  "mxl-sys",
@@ -2487,8 +2487,8 @@ dependencies = [
 
 [[package]]
 name = "samplez-nmos"
-version = "0.28.0"
-source = "git+https://github.com/danielclasen/samplez?tag=v0.28.0#9416cb2844c0faa07d08b45dd70f22ae89336eb1"
+version = "0.28.2"
+source = "git+https://github.com/danielclasen/samplez?tag=v0.28.2#8dd8a4436b4e55b3a0505baae059a4576e622524"
 dependencies = [
  "axum",
  "hickory-resolver",
@@ -2504,8 +2504,8 @@ dependencies = [
 
 [[package]]
 name = "samplez-replica"
-version = "0.28.0"
-source = "git+https://github.com/danielclasen/samplez?tag=v0.28.0#9416cb2844c0faa07d08b45dd70f22ae89336eb1"
+version = "0.28.2"
+source = "git+https://github.com/danielclasen/samplez?tag=v0.28.2#8dd8a4436b4e55b3a0505baae059a4576e622524"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2530,8 +2530,8 @@ dependencies = [
 
 [[package]]
 name = "samplez-service"
-version = "0.28.0"
-source = "git+https://github.com/danielclasen/samplez?tag=v0.28.0#9416cb2844c0faa07d08b45dd70f22ae89336eb1"
+version = "0.28.2"
+source = "git+https://github.com/danielclasen/samplez?tag=v0.28.2#8dd8a4436b4e55b3a0505baae059a4576e622524"
 dependencies = [
  "axum",
  "base64 0.22.1",

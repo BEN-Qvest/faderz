@@ -133,7 +133,8 @@ The release that takes samplez v0.28.0 runs at
 `samplez::COMPUTE_VERSION` 3, `samplez_replica::PROTOCOL` 8 (from 7) and
 `DERIVATION_VERSION` 13: samplez's product state and snapshots carry
 the depth changes a mask crossfade reads, which faderz's state and
-derivation do not touch. Its roll is a hand-over.
+derivation do not touch. Its roll is a hand-over. samplez v0.28.2 changes
+none of the three, so the release that takes it rolls replica by replica.
 
 ## Build and test
 

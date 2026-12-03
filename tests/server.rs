@@ -152,6 +152,30 @@ impl Client {
         }
     }
 
+    /// Returns once the server has read every message this client sent
+    /// before: it answers a ping in the order its connection reads them.
+    async fn settled(&mut self) {
+        const T: u64 = 1 << 40;
+        self.send(json!({ "type": "ping", "t": T })).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let message = tokio::time::timeout_at(deadline, self.ws.next())
+                .await
+                .expect("a pong within 5 s")
+                .expect("open")
+                .unwrap();
+            let Message::Text(text) = message else {
+                continue;
+            };
+            let value: Value = serde_json::from_str(&text).unwrap();
+            match value["type"].as_str() {
+                Some("ping") => self.send(json!({ "type": "pong", "t": value["t"] })).await,
+                Some("pong") if value["t"] == T => return,
+                _ => {}
+            }
+        }
+    }
+
     /// The messages other than heartbeats within `wait`, pings answered
     /// meanwhile so the server keeps the connection.
     async fn during(&mut self, wait: Duration) -> Vec<Value> {
@@ -1110,6 +1134,8 @@ async fn a_control_request_reaches_the_holders_primary_connections() {
     standby
         .send(json!({ "type": "promote", "lastRevision": 1, "epoch": epoch }))
         .await;
+    // Promoted before c asks, or c's request reaches a alone.
+    standby.settled().await;
     let mut c = Client::connect(&server, SESSION_C).await;
     c.hello().await;
     c.send(json!({ "type": "request", "path": path })).await;
