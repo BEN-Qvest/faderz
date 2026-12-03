@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.5](https://github.com/danielclasen/faderz/compare/faderz-bridge-v0.4.4...faderz-bridge-v0.4.5) (2026-12-02)
+
+
+### Features
+
+* **bridge:** glide motor faders in even steps on a 10 ms tick ([#220](https://github.com/danielclasen/faderz/issues/220)) ([35b074e](https://github.com/danielclasen/faderz/commit/35b074e339327625187f0825483c9feea6e127bf))
+* close the screens' panel on a second SELECT press ([#219](https://github.com/danielclasen/faderz/issues/219)) ([a6d09e3](https://github.com/danielclasen/faderz/commit/a6d09e3772b0325d4e86cbd20f51910492d0bf6c))
+
 ## [0.4.4](https://github.com/danielclasen/faderz/compare/faderz-bridge-v0.4.3...faderz-bridge-v0.4.4) (2026-12-02)
 
 
