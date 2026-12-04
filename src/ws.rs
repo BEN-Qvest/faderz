@@ -16,7 +16,7 @@ use samplez_service::ws::{
 use samplez_service::{Connect, Owner, OwnerHandle, Position};
 use serde_json::{Value, json};
 
-use crate::app::{App, PRESENCE, SELECTIONS, splice, uuid};
+use crate::app::{App, PRESENCE, SELECTIONS, Select, Selecting, splice, uuid};
 use crate::contract::{check, contract};
 use crate::state::{self, Action, Command, Console, Control};
 
@@ -40,9 +40,6 @@ struct Hello {
     standby_credits: u64,
     /// When the `console` messages of the last second were taken.
     consoles: VecDeque<Instant>,
-    /// Whether the connection ordered a select, so its end orders a
-    /// deselect.
-    selected: bool,
 }
 
 /// Serves one WebSocket client until it closes or fails.
@@ -50,10 +47,11 @@ pub async fn serve(app: Arc<App>, socket: WebSocket, connect: Connect) {
     let queue = app.hub.subscribe(&connect.owner);
     let _connected = app.connected(SessionKey::from(&connect.owner));
     let hello = Arc::new(Mutex::new(Hello::default()));
+    let selecting = Arc::new(Mutex::new(Selecting::default()));
     let _deselect = Deselect {
         app: app.clone(),
         from: connect.owner.clone(),
-        hello: hello.clone(),
+        selecting: selecting.clone(),
     };
     let encoder = Encoder {
         app: app.clone(),
@@ -66,7 +64,11 @@ pub async fn serve(app: Arc<App>, socket: WebSocket, connect: Connect) {
         &queue,
         &*app.replica,
         encoder,
-        |message, admission| on_message(&app, &connect, &queue, &hello, message, admission),
+        |message, admission| {
+            on_message(
+                &app, &connect, &queue, &hello, &selecting, message, admission,
+            )
+        },
     )
     .await;
     tracing::debug!(connection = %connect.owner.connection, ?ended, "connection ended");
@@ -74,16 +76,22 @@ pub async fn serve(app: Arc<App>, socket: WebSocket, connect: Connect) {
 
 /// Orders the drop of the selection its connection made once dropped
 /// ([`App::order_deselect`]), as it also is by a panic or a cancelled
-/// serve; nothing when the connection ordered no select.
+/// serve; nothing when the connection ordered no select, or when it
+/// ends because its replica stops ([`App::stop`]).
 struct Deselect {
     app: Arc<App>,
     from: Owner,
-    hello: Arc<Mutex<Hello>>,
+    selecting: Arc<Mutex<Selecting>>,
 }
 
 impl Drop for Deselect {
     fn drop(&mut self) {
-        if !self.hello.lock().expect("hello lock poisoned").selected {
+        let ordered = {
+            let mut s = self.selecting.lock().expect("selecting lock poisoned");
+            s.ended = true;
+            s.ordered
+        };
+        if ordered == 0 || self.app.stopping() {
             return;
         }
         let (app, from) = (self.app.clone(), self.from.clone());
@@ -211,6 +219,7 @@ fn on_message<'a>(
     connect: &'a Connect,
     queue: &ClientQueue,
     hello: &Mutex<Hello>,
+    selecting: &Arc<Mutex<Selecting>>,
     message: Message,
     admission: Admission,
 ) -> Reply<Answered<'a>> {
@@ -311,18 +320,47 @@ fn on_message<'a>(
         }
         "select" => {
             let record = owner_record(&connect.owner, &client_kind);
-            let (element, closes) = (msg["element"].as_str(), msg["closes"].as_str());
-            let submitted = app.order_select(&connect.owner, record, element, closes);
-            hello.lock().expect("hello lock poisoned").selected |= submitted.is_some();
-            match submitted {
-                // Not answered: waited for only so that the replies to
-                // the commands after it keep their order.
-                Some(submitted) => Reply::Command(Box::pin(async move {
-                    let _ = submitted.await;
-                    None
-                })),
-                None => Reply::Now(None),
-            }
+            let element = msg["element"].as_str().map(str::to_owned);
+            let closes = msg["closes"].as_str().map(str::to_owned);
+            let Ok(id) = uuid() else {
+                return Reply::Now(None);
+            };
+            let select = Select {
+                id: &id,
+                record: &record,
+                element: element.as_deref(),
+                closes: closes.as_deref(),
+            };
+            // Counted and submitted under one lock, so the count names
+            // the latest submitted.
+            let (submitted, ordered) = {
+                let mut s = selecting.lock().expect("selecting lock poisoned");
+                let submitted = app.order_select(&connect.owner, select);
+                s.ordered += u64::from(submitted.is_some());
+                (submitted, s.ordered)
+            };
+            let Some(submitted) = submitted else {
+                return Reply::Now(None);
+            };
+            let (owned, from, selecting) = (app.clone(), connect.owner.clone(), selecting.clone());
+            // Not answered: waited for only so that the replies to the
+            // commands after it keep their order. One the log did not
+            // take is sent again apart from them.
+            Reply::Command(Box::pin(async move {
+                let result = submitted.await;
+                if result.is_err() {
+                    tokio::spawn(async move {
+                        let select = Select {
+                            id: &id,
+                            record: &record,
+                            element: element.as_deref(),
+                            closes: closes.as_deref(),
+                        };
+                        (owned.resend_select(&from, select, &selecting, ordered, result)).await;
+                    });
+                }
+                None
+            }))
         }
         // A viewer can use no control, so it may ask for none: refused
         // before anything reaches the log or the control's owner.
@@ -591,7 +629,8 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message as Sent;
 
     /// The selection a connection made goes with it, on every replica,
-    /// when the connection closes and when its serve is cancelled.
+    /// when the connection closes and when its serve is cancelled, but
+    /// not when it ends because its replica stops.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_selection_goes_with_the_connection_that_made_it() {
         let (app, _dir) = app().await;
@@ -666,6 +705,36 @@ mod tests {
         assert!(
             !present(&app, &key),
             "both counted closed, the cancelled one too"
+        );
+
+        // A connection that ends because its replica stops leaves the
+        // selection: the session goes on on another replica.
+        let (mut third, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        let serve_third = serving.recv().await.unwrap();
+        third.send(Sent::text(hello.to_string())).await.unwrap();
+        third.send(Sent::text(select.to_string())).await.unwrap();
+        until(true).await;
+        app.stop();
+        serve_third.abort();
+        assert!(serve_third.await.unwrap_err().is_cancelled());
+        // Time for a deselect to be ordered, then an entry after it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let marker = owner("session-m");
+        let id = uuid().unwrap();
+        let record = owner_record(&marker, "ui");
+        let select = Select {
+            id: &id,
+            record: &record,
+            element: Some("ch1"),
+            closes: None,
+        };
+        let submitted = app.order_select(&marker, select).expect("ordered");
+        submitted.await.expect("applied");
+        assert!(
+            app.with_state(|sm| sm.product.selections())
+                .iter()
+                .any(|s| s["session"] == session),
+            "no deselect ordered"
         );
     }
 }

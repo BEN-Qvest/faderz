@@ -3611,9 +3611,8 @@ fn a_control_request_names_the_holder_it_is_for() {
 }
 
 /// A select and a deselect are ordered for every replica to keep,
-/// naming the session they are of, and change no value and no owner;
-/// the selection is not part of the state, so the snapshot stays the
-/// same.
+/// naming the session they are of, and change no value and no owner,
+/// so the clients' snapshot stays the same.
 #[test]
 fn a_select_names_its_session_and_leaves_the_state_alone() {
     let mut m = mixer();
@@ -3658,6 +3657,68 @@ fn a_select_names_its_session_and_leaves_the_state_alone() {
         ]
     );
     assert_eq!(m.text(), before);
+}
+
+/// The state keeps each session's latest select for the snapshot, so a
+/// replica that starts or installs one lists the selections made before
+/// it: a deselect of another connection leaves it, the connection's own
+/// or a select of nothing drops it, and so does the end of the lease.
+#[test]
+fn a_snapshot_carries_each_sessions_latest_select() {
+    let mut m = mixer();
+    let apply = |m: &mut Mixer, session: &str, command: Command| {
+        m.apply(
+            &origin(session),
+            &serde_json::to_vec(&command).unwrap(),
+            &Apply::default(),
+        );
+    };
+    let select = |connection: &str, element: Option<&str>| Command::Select {
+        id: format!("{connection}-{element:?}"),
+        owner: json!({ "connection": connection }),
+        element: element.map(str::to_owned),
+        closes: None,
+    };
+    let deselect = |connection: &str| Command::Deselect {
+        id: format!("{connection}-ended"),
+        connection: connection.into(),
+    };
+    let elements = |m: &Mixer| -> Vec<(String, Value)> {
+        (m.selections().iter())
+            .map(|s| {
+                (
+                    s["session"].as_str().unwrap().to_owned(),
+                    s["element"].clone(),
+                )
+            })
+            .collect()
+    };
+    apply(&mut m, "a", select("a1", Some("ch2")));
+    apply(&mut m, "a", select("a1", Some("ch1")));
+    apply(&mut m, "b", select("b1", Some("ch2")));
+    apply(&mut m, "c", select("c1", Some("ch1")));
+    apply(&mut m, "a", deselect("a0"));
+    let kept = vec![
+        ("a".to_owned(), json!("ch1")),
+        ("b".to_owned(), json!("ch2")),
+        ("c".to_owned(), json!("ch1")),
+    ];
+    assert_eq!(
+        elements(&m),
+        kept,
+        "the latest, past another connection's end"
+    );
+    let saved = m.save();
+    let mut back = mixer();
+    back.load(&saved).unwrap();
+    assert_eq!(back.selections(), m.selections());
+    let mut installed = Mixer::default();
+    installed.load(&saved).unwrap();
+    assert_eq!(installed.selections(), m.selections());
+    apply(&mut m, "b", deselect("b1"));
+    apply(&mut m, "c", select("c1", None));
+    m.expire(&origin("a").key());
+    assert!(m.selections().is_empty(), "{:?}", m.selections());
 }
 
 const OWN: &str = "0d7f6b8e-4a2c-4e8f-9b1a-2c3d4e5f6a0f";

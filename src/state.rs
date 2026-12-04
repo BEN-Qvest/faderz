@@ -102,6 +102,11 @@ pub struct Mixer {
     /// The ports whose `/active` the command being applied changed, for
     /// [`Mixer::stamp`]; empty between commands.
     touched: Vec<PortRef>,
+    /// Each session's latest select as the log carried it, until a
+    /// deselect of the connection that made it or the end of its lease:
+    /// kept so a snapshot carries them, from which a replica that starts
+    /// or installs one lists them ([`crate::app::App::publish`]).
+    selections: BTreeMap<SessionKey, Value>,
 }
 
 impl Mixer {
@@ -204,6 +209,12 @@ impl Mixer {
 
     pub fn has_scene(&self, scene: &str) -> bool {
         self.scenes.contains_key(scene)
+    }
+
+    /// Each session's latest select, as [`Mixer::selections`] keeps it:
+    /// the entry a delta's `selects` carries.
+    pub fn selections(&self) -> Vec<Value> {
+        self.selections.values().cloned().collect()
     }
 
     /// The model `Scene` record of `scene`.
@@ -344,6 +355,7 @@ impl Product for Mixer {
     /// consoles.
     fn expire(&mut self, session: &SessionKey) -> Effect<Edits> {
         self.touched.clear();
+        self.selections.remove(session);
         let effect = self.fading(Timing::Cut, |m| m.end_lease(session));
         self.stamp("", None);
         effect
@@ -352,6 +364,7 @@ impl Product for Mixer {
     fn forget(&mut self, session: &SessionKey) {
         self.seqs.remove(session);
         self.answers.remove(session);
+        self.selections.remove(session);
     }
 
     /// The delta without its `type`, `replica` and `revision`, which the
@@ -441,6 +454,9 @@ impl Product for Mixer {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             scenes_created: self.scenes_created,
+            selections: (self.selections.iter())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             consoles: self.consoles.clone(),
             ports: self.ports.clone(),
             fading: (self.fading.iter())
@@ -485,6 +501,7 @@ impl Product for Mixer {
             .collect();
         self.scenes = saved.scenes.iter().cloned().collect();
         self.scenes_created = saved.scenes_created;
+        self.selections = saved.selections.iter().cloned().collect();
         self.fading = (saved.fading.iter())
             .map(|row| {
                 (row.iter())

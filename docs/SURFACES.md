@@ -297,7 +297,8 @@ session is `anonymous`, so everyone's screens count as the bridge's
 user: there a screen follows SELECT only while its FOLLOW is on, which
 then covers both the surface's bank and its SELECT. A selection made
 through any replica of a set reaches every replica, so a screen follows
-the bridge whichever replica each is connected to.
+the bridge whichever replica each is connected to, and it outlasts the
+replicas restarting in turn.
 
 An X-Touch's scribble strips have 7 colours, set by one SysEx
 (`F0 00 00 66 14|15 72`, one byte per strip: bit 0 red, bit 1 green,

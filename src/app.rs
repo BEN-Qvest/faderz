@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +15,7 @@ use samplez_replica::membership;
 use samplez_replica::state_machine::StateMachine;
 use samplez_service::config::AuthMode;
 use samplez_service::metrics::{Counter, Metrics};
-use samplez_service::replica::{Ack, Begin, Commands, NotApplied, ReplicaInfo, Resolution};
+use samplez_service::replica::{Ack, Begin, Commands, NotApplied, Reason, ReplicaInfo, Resolution};
 use samplez_service::ws::{Delta, Frame, Hub, Slot, To};
 use samplez_service::{Identity, Owner, Position, ReplicatedState};
 use serde_json::{Value, json};
@@ -72,8 +73,10 @@ pub struct App {
     pub commands: Commands,
     /// The revision of the last delta handed to the hub.
     published: watch::Sender<u64>,
-    /// Each session's selection. Not replicated.
+    /// Each session's selection, as this replica took it from the log.
     selections: Mutex<BTreeMap<SessionKey, Selection>>,
+    /// Set once the replica stops ([`App::stopping`]).
+    stopping: AtomicBool,
     /// The sessions with a connection open on this replica.
     sessions: Mutex<BTreeMap<SessionKey, Present>>,
     /// What `presence` names a session without a display name.
@@ -103,6 +106,27 @@ pub struct App {
 /// A command [`App::order_select`], [`App::order_deselect`] or
 /// [`App::request`] submitted: resolves once applied.
 pub type Submitted<'a> = BoxFuture<'a, Result<Ack, NotApplied>>;
+
+/// A select of a connection, as [`App::order_select`] orders it:
+/// `record` is its owner record, and without an `element`, `closes`
+/// names the element it let go of.
+#[derive(Clone, Copy)]
+pub struct Select<'s> {
+    pub id: &'s str,
+    pub record: &'s Value,
+    pub element: Option<&'s str>,
+    pub closes: Option<&'s str>,
+}
+
+/// What one connection ordered of its session's selection.
+#[derive(Default)]
+pub struct Selecting {
+    /// How many selects it ordered: only the latest may be sent again
+    /// ([`App::resend_select`]).
+    pub ordered: u64,
+    /// Whether it ended: a select is not sent again after its deselect.
+    pub ended: bool,
+}
 
 /// A connection counted by [`App::connected`]; dropping it counts it
 /// closed.
@@ -162,6 +186,9 @@ pub const PRESENCE: Slot = Slot {
 };
 /// How often [`App::count`] reads and sends the engine's counters.
 pub const COUNTERS_PERIOD: Duration = Duration::from_secs(1);
+/// How long [`App::resend_select`] waits before it sends a select the
+/// log did not take again.
+pub const SELECT_RESEND: Duration = Duration::from_millis(250);
 /// How long a selection of a session that has not held a lease is kept:
 /// one lease.
 const SELECTION_GRACE: Duration = samplez_replica::session::LEASE;
@@ -329,6 +356,7 @@ impl App {
             hub: Hub::new(CLIENT_DELTAS, metrics),
             published,
             selections: Mutex::default(),
+            stopping: AtomicBool::new(false),
             sessions: Mutex::default(),
             unnamed: if auth == AuthMode::Token {
                 "token"
@@ -573,6 +601,7 @@ impl App {
     /// what it says changes. Never returns.
     pub async fn publish(&self) {
         let mut last = self.replica.revision();
+        self.restore_selections();
         let mut replicas = self.replicas_message();
         loop {
             tokio::select! {
@@ -590,10 +619,13 @@ impl App {
                             }
                             self.published.send_replace(last);
                         }
-                        // Dropped from the deltas held: clients catch up
-                        // at the next delta, whose prev they did not see.
+                        // Dropped from the deltas held, as after a snapshot
+                        // install: clients catch up at the next delta,
+                        // whose prev they did not see, and the selects
+                        // passed over are listed from the state.
                         None => {
                             last = self.replica.revision();
+                            self.restore_selections();
                             self.published.send_replace(last);
                         }
                     }
@@ -631,30 +663,63 @@ impl App {
             .to_string()
     }
 
-    /// Orders a select of the connection `from`, `record` its owner record,
-    /// into the log, which every replica applies to its selections
-    /// ([`App::publish`]), whichever replica the session's other
-    /// connections and the screens of its principal are on. Submitted
-    /// now, so a connection's selects commit in the order sent; the
-    /// future resolves once it is applied. Nothing for an element the
-    /// shape lacks. A select that changes nothing is still ordered: what
-    /// this replica has applied may not be the last one ordered.
-    pub fn order_select(
-        &self,
-        from: &Owner,
-        record: Value,
-        element: Option<&str>,
-        closes: Option<&str>,
-    ) -> Option<Submitted<'_>> {
-        if !self.known(element.or(closes)) {
+    /// Orders the select `select` of the connection `from` into the log,
+    /// which every replica
+    /// applies to its selections ([`App::publish`]), whichever replica
+    /// the session's other connections and the screens of its principal
+    /// are on. Submitted now, so a connection's selects commit in the
+    /// order sent; the future resolves once it is applied, at once for
+    /// an id already applied. Nothing for an element the shape lacks. A
+    /// select that changes nothing is still ordered: what this replica
+    /// has applied may not be the last one ordered.
+    pub fn order_select(&self, from: &Owner, select: Select<'_>) -> Option<Submitted<'_>> {
+        if !self.known(select.element.or(select.closes)) {
             return None;
         }
-        self.order(from, |id| Command::Select {
-            id,
-            owner: record,
-            element: element.map(str::to_owned),
-            closes: closes.map(str::to_owned),
-        })
+        let command = Command::Select {
+            id: select.id.to_owned(),
+            owner: select.record.clone(),
+            element: select.element.map(str::to_owned),
+            closes: select.closes.map(str::to_owned),
+        };
+        self.submit(from, select.id, &command)
+    }
+
+    /// Sends the select `select` of `from` ([`App::order_select`]) again
+    /// while the log did not take it, `result` what its last submission
+    /// resolved to: after [`SELECT_RESEND`], under the same id, which the
+    /// log applies at most once, and only while it is still the
+    /// `ordered`th and latest select `selecting` counts and its
+    /// connection has not ended, so a resend never lands after a newer
+    /// select or the connection's deselect. A leader change or a replica
+    /// without a quorum refuses a select; a refusal no resend can change
+    /// ends it.
+    pub async fn resend_select(
+        &self,
+        from: &Owner,
+        select: Select<'_>,
+        selecting: &Mutex<Selecting>,
+        ordered: u64,
+        mut result: Result<Ack, NotApplied>,
+    ) {
+        loop {
+            match result {
+                Err(e) if matches!(e.reason, Reason::Unavailable | Reason::NotCommitable) => {}
+                _ => return,
+            }
+            tokio::time::sleep(SELECT_RESEND).await;
+            let submitted = {
+                let s = selecting.lock().expect("selecting lock poisoned");
+                if s.ended || s.ordered != ordered {
+                    return;
+                }
+                self.order_select(from, select)
+            };
+            let Some(submitted) = submitted else {
+                return;
+            };
+            result = submitted.await;
+        }
     }
 
     /// Orders the drop of the selection the connection `from` made, now
@@ -676,11 +741,77 @@ impl App {
         command: impl FnOnce(String) -> Command,
     ) -> Option<Submitted<'_>> {
         let id = uuid().ok()?;
-        let Begin::New(pending) = self.commands.begin(from, &id) else {
-            return None;
+        let command = command(id.clone());
+        self.submit(from, &id, &command)
+    }
+
+    /// Submits `command`, whose id is `id`, as `from`'s, now; the future
+    /// resolves once it is applied, at once for an id already applied.
+    /// Nothing while `from` has too many commands in flight.
+    fn submit(&self, from: &Owner, id: &str, command: &Command) -> Option<Submitted<'_>> {
+        match self.commands.begin(from, id) {
+            Begin::New(pending) => {
+                let body = serde_json::to_vec(command).expect("a command serializes");
+                Some(pending.submit(body.into()))
+            }
+            Begin::Duplicate(ack) => Some(Box::pin(async move { Ok(ack) })),
+            Begin::Busy => None,
+        }
+    }
+
+    /// Marks the replica as stopping: its connections end with it, and
+    /// their sessions go on on another replica, so their ends order no
+    /// deselect ([`App::order_deselect`]); the selection still lapses
+    /// with its session's lease.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether [`App::stop`] was called.
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Lists in this replica's selections what the state keeps
+    /// ([`Mixer::selections`]) in place of what it had: the selections
+    /// a replica that starts, or installs a snapshot, did not take from
+    /// a delta.
+    fn restore_selections(&self) {
+        let (kept, leases) = self.with_state(|sm| (sm.product.selections(), sm.leases.clone()));
+        let restored: BTreeMap<SessionKey, Selection> = (kept.iter())
+            .filter_map(|s| {
+                let (principal, session) = (s["principal"].as_str()?, s["session"].as_str()?);
+                let session = SessionKey::from_parts(principal, session);
+                let (element, closed) = match (s["element"].as_str(), s["closes"].as_str()) {
+                    (Some(e), _) => (e, false),
+                    (None, Some(c)) => (c, true),
+                    (None, None) => return None,
+                };
+                self.known(Some(element)).then(|| {
+                    let selection = Selection {
+                        owner: s["owner"].clone(),
+                        element: element.to_owned(),
+                        closed,
+                        at: Instant::now(),
+                        leased: leases.contains_key(&session),
+                    };
+                    (session, selection)
+                })
+            })
+            .collect();
+        let changed = {
+            let mut selections = self.selections.lock().expect("selections lock poisoned");
+            let same = selections.len() == restored.len()
+                && (selections.iter().zip(&restored)).all(|((k, a), (l, b))| {
+                    k == l && a.owner == b.owner && a.element == b.element && a.closed == b.closed
+                });
+            *selections = restored;
+            !same
         };
-        let body = serde_json::to_vec(&command(id)).expect("a command serializes");
-        Some(pending.submit(body.into()))
+        if changed {
+            self.hub
+                .publish(Frame::Status(SELECTIONS, self.selections_message().into()));
+        }
     }
 
     /// Whether the shape has a strip or master for `element`; none is.

@@ -536,7 +536,7 @@ async fn a_select_is_ordered_into_the_log() {
     let record = crate::ws::owner_record(&o, "console");
     let queue = app.hub.subscribe(&owner("s-b"));
     queue.set_primary(true);
-    let submitted = app.order_select(&o, record.clone(), Some("ch1"), None);
+    let submitted = order_select(&app, &o, &record, Some("ch1"));
     submitted.expect("ordered").await.expect("applied");
     let selections = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -556,7 +556,24 @@ async fn a_select_is_ordered_into_the_log() {
     .await
     .expect("the select applied");
     assert_eq!(selections, json!([{ "session": record, "element": "ch1" }]));
-    assert!(app.order_select(&o, record, Some("nope"), None).is_none());
+    assert!(order_select(&app, &o, &record, Some("nope")).is_none());
+}
+
+/// [`App::order_select`] of `element` by `o` under a new id.
+fn order_select<'a>(
+    app: &'a App,
+    o: &Owner,
+    record: &Value,
+    element: Option<&str>,
+) -> Option<Submitted<'a>> {
+    let id = uuid().unwrap();
+    let select = Select {
+        id: &id,
+        record,
+        element,
+        closes: None,
+    };
+    app.order_select(o, select)
 }
 
 /// The revision the last of `sent` resolved at, each awaited in turn.
@@ -581,10 +598,7 @@ async fn a_connections_selects_end_on_the_last_it_sent() {
     let o = owner("s-a");
     let s = SessionKey::from(&o);
     let record = crate::ws::owner_record(&o, "console");
-    let select = |e| {
-        app.order_select(&o, record.clone(), Some(e), None)
-            .expect("ordered")
-    };
+    let select = |e| order_select(&app, &o, &record, Some(e)).expect("ordered");
     let r = applied(vec![select("ch1")]).await;
     assert_eq!(selection_at(&app, &s, r).await, Some(("ch1".into(), false)));
     let r = applied(vec![select("ch2"), select("ch1")]).await;
@@ -600,12 +614,94 @@ async fn a_connections_selects_end_on_the_last_it_sent() {
     let c = owner("s-c");
     let record = crate::ws::owner_record(&c, "ui");
     let sent = vec![
-        app.order_select(&c, record, Some("ch2"), None)
-            .expect("ordered"),
+        order_select(&app, &c, &record, Some("ch2")).expect("ordered"),
         app.order_deselect(&c).expect("ordered"),
     ];
     let r = applied(sent).await;
     assert_eq!(selection_at(&app, &SessionKey::from(&c), r).await, None);
+}
+
+/// A select the log did not take, as during a leader change, is sent
+/// again under its id until applied, while it is the latest its
+/// connection ordered and the connection is open; never after a newer
+/// select or the connection's end, which would undo them, and not after
+/// a refusal a resend does not change. Each resend is awaited, so the
+/// state shows at once whether one was applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_select_the_log_did_not_take_is_sent_again_while_it_is_the_latest() {
+    let (app, _dir) = app().await;
+    live(&app).await;
+    let kept = |session: &str| {
+        app.with_state(|sm| sm.product.selections())
+            .iter()
+            .any(|s| s["session"] == session)
+    };
+    let lost = |reason| Err(NotApplied::new(reason, "not taken"));
+    let resend = |session: &'static str, ordered: u64, latest: u64, ended: bool, reason| {
+        let app = app.clone();
+        async move {
+            let o = owner(session);
+            let record = crate::ws::owner_record(&o, "console");
+            let id = uuid().unwrap();
+            let select = Select {
+                id: &id,
+                record: &record,
+                element: Some("ch1"),
+                closes: None,
+            };
+            let selecting = Mutex::new(Selecting {
+                ordered: latest,
+                ended,
+            });
+            let result = lost(reason);
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                app.resend_select(&o, select, &selecting, ordered, result),
+            )
+            .await
+            .expect("resent and applied, or given up");
+        }
+    };
+    resend("s-a", 1, 1, false, Reason::Unavailable).await;
+    assert!(kept("s-a"), "the latest, its connection open");
+    resend("s-n", 1, 1, false, Reason::NotCommitable).await;
+    assert!(kept("s-n"), "refused by a replica without a quorum");
+    resend("s-b", 1, 2, false, Reason::Unavailable).await;
+    assert!(!kept("s-b"), "a newer select ordered since");
+    resend("s-c", 1, 1, true, Reason::Unavailable).await;
+    assert!(!kept("s-c"), "its connection ended");
+    resend("s-d", 1, 1, false, Reason::Invalid).await;
+    assert!(!kept("s-d"), "a refusal a resend does not change");
+}
+
+/// A replica that starts or installs a snapshot lists the selections
+/// the state keeps in place of what it had, whose deltas it never
+/// published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replica_lists_the_selections_the_state_keeps() {
+    let (app, _dir) = app().await;
+    live(&app).await;
+    let o = owner("s-a");
+    let s = SessionKey::from(&o);
+    let record = crate::ws::owner_record(&o, "console");
+    let r = applied(vec![
+        order_select(&app, &o, &record, Some("ch2")).expect("ordered"),
+    ])
+    .await;
+    assert_eq!(selection_at(&app, &s, r).await, Some(("ch2".into(), false)));
+    let stale = owner("s-gone");
+    app.select(
+        SessionKey::from(&stale),
+        crate::ws::owner_record(&stale, "ui"),
+        Some("ch1"),
+        None,
+    );
+    app.selections.lock().unwrap().remove(&s);
+    app.restore_selections();
+    let listed: Vec<(SessionKey, String)> = (app.selections.lock().unwrap().iter())
+        .map(|(k, v)| (k.clone(), v.element.clone()))
+        .collect();
+    assert_eq!(listed, [(s, "ch2".to_owned())]);
 }
 
 /// A deselect applied after another connection of the session selected
