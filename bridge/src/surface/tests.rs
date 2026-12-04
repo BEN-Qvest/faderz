@@ -1749,6 +1749,110 @@ fn a_promote_and_a_reconnect_send_the_surface_nothing() {
     assert_eq!(s.touching(), held);
 }
 
+/// A new primary's first list is a baseline: a screen missing from it or
+/// listed anew changes nothing, one listed with another selection than
+/// before is followed.
+#[test]
+fn the_first_list_of_a_new_primary_follows_only_a_screen_that_changed() {
+    let mut e = signed_in();
+    let mut s = Surface::new(units(1), None);
+    let a = screen("ben", "aaaaaaaaaaaaaaaaaaaaaa", "ui");
+    let b = screen("ben", "cccccccccccccccccccccc", "ui");
+    let first = |s: &mut Surface, e: &mut Engine, list: Value| {
+        s.event(&Event::Selections { list, first: true }, e, 0);
+    };
+    selections(&mut s, &mut e, json!([{ "session": a, "element": "ch1" }]));
+    assert_eq!(select_led(&mut s, &e), Some(Led::On));
+    first(&mut s, &mut e, json!([{ "session": b, "element": "pgm" }]));
+    assert_eq!(select_led(&mut s, &e), None, "a missing, b anew");
+    selections(
+        &mut s,
+        &mut e,
+        json!([{ "session": a, "element": "ch1" }, { "session": b, "element": "pgm" }]),
+    );
+    assert_eq!(select_led(&mut s, &e), None);
+    // a moved on while the bridge changed primaries.
+    first(
+        &mut s,
+        &mut e,
+        json!([{ "session": a, "element": "pgm" }, { "session": b, "element": "pgm" }]),
+    );
+    assert_eq!(select_led(&mut s, &e), Some(Led::Off));
+}
+
+/// A promoted standby hands over the list it heard as a standby, so the
+/// next change there is followed: a screen on the promoted replica that
+/// selects ch3 moves the LED there.
+#[test]
+fn a_promoted_standby_hands_over_its_selections() {
+    let ids: Vec<Value> = (1..=3)
+        .map(|i| json!({ "id": format!("ch{i}"), "name": format!("Ch {i}"), "width": 1 }))
+        .collect();
+    let state: serde_json::Map<String, Value> = (1..=3)
+        .map(|i| {
+            (
+                format!("ch{i}"),
+                json!({ "fader": -90, "mute": false, "solo": "off" }),
+            )
+        })
+        .collect();
+    let you = json!({ "principal": "ben", "kind": "console", "connection": "c1" });
+    let on = |m: Value, link, e: &mut Engine, s: &mut Surface| {
+        e.received(link, &m.to_string(), 0);
+        for ev in e.take_events() {
+            s.event(&ev, e, 0);
+        }
+    };
+    let list = |replica: &str, list: Value| json!({ "type": "selections", "replica": { "id": replica, "role": "leader" }, "selections": list });
+    let a = screen("ben", "aaaaaaaaaaaaaaaaaaaaaa", "ui");
+    let b = screen("ben", "cccccccccccccccccccccc", "ui");
+    let mut e = engine(2);
+    let mut s = Surface::new(units(1), None);
+    e.start(0);
+    e.opened(1, 0);
+    let snapshot = json!({ "type": "snapshot", "replica": { "id": "r1", "role": "leader" },
+        "you": you, "epoch": "1", "revision": 5, "shape": { "channels": ids, "buses": [] },
+        "state": { "channels": state, "consoles": [] }, "owners": {} });
+    on(snapshot, 1, &mut e, &mut s);
+    on(
+        list("r1", json!([{ "session": a, "element": "ch1" }])),
+        1,
+        &mut e,
+        &mut s,
+    );
+    e.opened(2, 0);
+    let resume = |role: &str| {
+        json!({ "type": "resume", "replica": { "id": "r2", "role": role }, "you": you,
+            "epoch": "1", "revision": 5, "deltas": [] })
+    };
+    on(resume("follower"), 2, &mut e, &mut s);
+    on(
+        list("r2", json!([{ "session": b, "element": "ch2" }])),
+        2,
+        &mut e,
+        &mut s,
+    );
+    s.render(&e, 0);
+    e.closed(1, 1);
+    for ev in e.take_events() {
+        s.event(&ev, &mut e, 1);
+    }
+    on(resume("leader"), 2, &mut e, &mut s);
+    assert!(s.render(&e, 2).is_empty(), "the promote changes nothing");
+    on(
+        list("r2", json!([{ "session": b, "element": "ch3" }])),
+        2,
+        &mut e,
+        &mut s,
+    );
+    let out = s.render(&e, 3);
+    assert!(
+        out.contains(&(0, mcu::led(Key::Select(2), Led::On))),
+        "{out:02x?}"
+    );
+    assert!(out.contains(&(0, mcu::led(Key::Select(0), Led::Off))));
+}
+
 #[test]
 fn everything_is_sent_again_a_little_at_a_time_so_a_surface_that_lost_it_recovers() {
     let mut e = live(1);

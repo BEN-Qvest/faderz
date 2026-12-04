@@ -911,9 +911,8 @@ impl Surface {
     /// Shows on the SELECT LEDs what a screen signed in as this bridge's
     /// principal selected last, dark once that screen's selection is gone,
     /// its panel closed or the screen left. The `first` list of a new
-    /// primary is only taken as where the screens stand: a replica that
-    /// restarted lists none of the selections made before, which no
-    /// screen let go of.
+    /// primary is a baseline: only a screen it lists with another
+    /// selection than the list before is followed.
     fn follow(&mut self, list: &Value, first: bool, engine: &mut Engine) {
         let Some(me) = engine.principal() else { return };
         // A closed entry selects nothing.
@@ -927,16 +926,19 @@ impl Surface {
                 ))
             })
             .collect();
-        if first {
-            self.screens = screens;
-            return;
-        }
         // A screen that changed to what the LEDs show followed a SELECT
         // press; one that moved elsewhere in the same message is taken.
-        let changed = (screens.keys().chain(self.screens.keys())).find_map(|h| {
-            let now = screens.get(h).cloned();
-            (now != self.screens.get(h).cloned() && now != self.selected).then_some(now)
-        });
+        // In the first list of a new primary only a screen listed before
+        // and still listed can have changed: one missing need not have
+        // let go, and one listed anew need not have selected since.
+        let known =
+            |h: &&String| !first || (screens.contains_key(*h) && self.screens.contains_key(*h));
+        let changed = (screens.keys().chain(self.screens.keys()))
+            .filter(known)
+            .find_map(|h| {
+                let now = screens.get(h).cloned();
+                (now != self.screens.get(h).cloned() && now != self.selected).then_some(now)
+            });
         self.screens = screens;
         if let Some(element) = changed {
             self.selected = element;

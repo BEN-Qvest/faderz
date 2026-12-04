@@ -326,15 +326,15 @@ fader lost, and registers its consoles again. While the session's lease
 runs, as when replicas restart in turn, it still holds what it held, so
 no release or touch goes out. The surface keeps all it shows meanwhile
 and is sent only what the new primary's state changes. The first
-`selections` of a new primary are taken as where the screens stand, not
-followed: a replica that restarted lists no selection made before, and
-the SELECT LEDs stay as they were until a screen's selection changes.
-The primary connection takes meter frames for the strip meters and the
-duck keys' LEDs. A frame stands until the primary that sent it is heard
-from once the next one is overdue, so a primary that went silent, which
-is told dead only after 750 ms, leaves the meters, CLIP and a ducking
-key lit, as does the wait for a new primary's first frame; a frame
-stands 3.75 s at most.
+`selections` of a new primary are a baseline: a screen missing from it
+is not taken as having let go, and one it lists for the first time is
+not followed; a screen it lists with another selection than before is
+followed. The primary connection takes meter frames for the strip meters
+and the duck keys' LEDs. A frame stands until the primary that sent it
+is heard from once the next one is overdue, so a primary that went
+silent, which is told dead only after 750 ms, leaves the meters, CLIP
+and a ducking key lit, as does the wait for a new primary's first frame;
+a frame stands 3.75 s at most.
 
 A surface is sent all it shows when its session starts, and again 300
 ms, 1 s and 3 s later: an X-Touch that has just come back drops part of
