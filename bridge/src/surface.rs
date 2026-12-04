@@ -1244,7 +1244,7 @@ impl Surface {
         // the console's meter scale, CLIP close to clipping.
         let peaks = engine.peaks();
         let index = self.bank + self.units[unit].offset + usize::from(strip);
-        let peak = (now < peaks.at + FRAME_STALE_MS)
+        let peak = (now < peaks.at + FRAME_STALE_MS || engine.meters_held(now))
             .then(|| peaks.dbfs.get(index).copied())
             .flatten();
         let clip = peak.is_some_and(|p| p > CLIP_DBFS);
@@ -1303,12 +1303,13 @@ fn meter_position(db: f64) -> f64 {
 
 /// A duck key's LED: on while the group is held or latched in, blinking
 /// while it is bypassed (`mode` `off`) and not held, on while it ducks its
-/// targets by a meter frame younger than `FRAME_STALE_MS`, else off.
+/// targets by a meter frame younger than `FRAME_STALE_MS` or held across
+/// a failover, else off.
 fn duck_led(engine: &Engine, duck: &str, now: u64) -> Led {
     let at = |leaf: &str| engine.display(&format!("/ducks/{duck}/{leaf}")).cloned();
-    let ducking = engine
-        .duck(duck)
-        .is_some_and(|d| d.envelope > 0.0 && now < d.at + FRAME_STALE_MS);
+    let ducking = engine.duck(duck).is_some_and(|d| {
+        d.envelope > 0.0 && (now < d.at + FRAME_STALE_MS || engine.meters_held(now))
+    });
     if at("hold") == Some(json!(true)) || at("mode") == Some(json!("on")) {
         Led::On
     } else if at("mode") == Some(json!("off")) {

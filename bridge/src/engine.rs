@@ -56,6 +56,10 @@ pub const COMMIT_SETTLE_MS: u64 = HEARTBEAT_MS;
 pub const METER_CREDIT_CAP: u32 = 8;
 /// Credits are topped up to the cap once this many or fewer are left.
 pub const CREDIT_REFILL_AT: u32 = METER_CREDIT_CAP / 2;
+/// How long the last meter frame stands at most while the primary that
+/// sent it is silent or replaced: a dead primary told and a new one
+/// synced.
+pub const METER_HOLD_MS: u64 = DEAD_MS + SYNC_TIMEOUT_MS;
 
 pub type LinkId = u64;
 
@@ -321,6 +325,8 @@ pub struct Engine {
     ducks: BTreeMap<String, Duck>,
     /// The channels' peaks of the last meter frame, in shape order.
     peaks: Peaks,
+    /// The link the last meter frame came on.
+    frames_from: Option<LinkId>,
     actions: Vec<Action>,
     events: Vec<Event>,
     ids: Box<dyn FnMut() -> String + Send>,
@@ -379,6 +385,7 @@ impl Engine {
             credits: 0,
             ducks: BTreeMap::new(),
             peaks: Peaks::default(),
+            frames_from: None,
             actions: Vec::new(),
             events: Vec::new(),
             ids,
@@ -455,6 +462,26 @@ impl Engine {
     /// The channels' peaks of the last meter frame.
     pub fn peaks(&self) -> &Peaks {
         &self.peaks
+    }
+
+    /// Whether the last meter frame still stands at `now`, however old: up
+    /// to [`METER_HOLD_MS`] after it came, unless the live primary that
+    /// sent it is heard from once frames are overdue
+    /// ([`crate::surface::FRAME_STALE_MS`]) without sending another. A
+    /// primary that went silent is told dead only after [`DEAD_MS`], and a
+    /// new one sends frames once it is synced; meanwhile the frame is not
+    /// stale.
+    pub fn meters_held(&self, now: u64) -> bool {
+        let at = self.peaks.at;
+        if self.peaks.frames == 0 || now >= at + METER_HOLD_MS {
+            return false;
+        }
+        let heard = self.primary().is_some_and(|p| {
+            self.sync == Sync::Live
+                && Some(p.id) == self.frames_from
+                && p.last_rx >= at + crate::surface::FRAME_STALE_MS
+        });
+        !heard
     }
 
     /// Whether a touch of `path` is waiting for its answer.
@@ -853,6 +880,7 @@ impl Engine {
                         at: now,
                         frames: self.peaks.frames.wrapping_add(1),
                     };
+                    self.frames_from = Some(link);
                 }
                 Err(Mismatch::Fingerprint)
                     if self.sync == Sync::Live && !self.layout_resync_sent =>

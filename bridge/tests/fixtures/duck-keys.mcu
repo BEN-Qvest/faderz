@@ -59,5 +59,6 @@
 < 90 36 7f
 + 115
 < none-of 90
-+ 5
+# Stale once faderz is heard from after a frame is overdue.
++ 100
 < 90 36 00

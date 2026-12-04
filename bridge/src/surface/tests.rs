@@ -678,6 +678,8 @@ fn function_key_leds_light_while_the_group_ducks_until_the_frames_go_stale() {
     e.binary(1, &frame(10_000), 130);
     assert_eq!(led(&mut s, &e, 130), vec![0x7f]);
     assert_eq!(led(&mut s, &e, 130 + FRAME_STALE_MS - 1), Vec::<u8>::new());
+    // The primary is heard from once a frame is overdue: it goes stale.
+    alive(&mut e, 130 + FRAME_STALE_MS);
     assert_eq!(
         led(&mut s, &e, 130 + FRAME_STALE_MS),
         vec![0],
@@ -1117,7 +1119,9 @@ fn a_strip_meter_shows_the_peak_on_7_leds_again_on_every_frame() {
         meter_of(&s.render(&e, 40), 1).is_empty(),
         "silence goes out once"
     );
-    // A frame older than 3 meter periods: silence, once.
+    // A frame older than 3 meter periods, and the primary heard from
+    // since: silence, once.
+    alive(&mut e, 160);
     assert_eq!(meter_of(&s.render(&e, 160), 0), vec![0]);
     assert!(meter_of(&s.render(&e, 200), 0).is_empty());
 }
@@ -1235,7 +1239,42 @@ fn a_stale_frame_while_clipping_turns_the_overload_off_and_the_meter_dark() {
     let mut s = Surface::new(units(1), None);
     peak(&mut e, -0.5, 0);
     assert_eq!(meter_of(&s.render(&e, 0), 0), vec![14, 14]);
+    alive(&mut e, FRAME_STALE_MS);
     assert_eq!(meter_of(&s.render(&e, FRAME_STALE_MS), 0), vec![15, 0]);
+}
+
+/// The primary pings: it is alive.
+fn alive(e: &mut Engine, now: u64) {
+    let ping = json!({ "type": "ping", "replica": { "id": "r1", "role": "leader" }, "t": now });
+    e.received(1, &ping.to_string(), now);
+    e.take_actions();
+}
+
+/// A frame from a primary that then says nothing stands while the primary
+/// may be dead, and goes stale once the primary is heard from, or after
+/// the hold.
+#[test]
+fn a_frame_stands_while_its_primary_is_silent() {
+    let mut e = ducking();
+    let mut s = Surface::new(units(1), None);
+    peak(&mut e, -0.5, 0);
+    assert_eq!(meter_of(&s.render(&e, 0), 0), vec![14, 14]);
+    assert!(meter_of(&s.render(&e, 700), 0).is_empty(), "held");
+    alive(&mut e, 701);
+    assert_eq!(meter_of(&s.render(&e, 701), 0), vec![15, 0]);
+    // A word from the primary before the frame is overdue proves nothing.
+    peak(&mut e, -0.5, 800);
+    s.render(&e, 800);
+    alive(&mut e, 810);
+    assert!(meter_of(&s.render(&e, 950), 0).is_empty(), "held");
+    // Without a word from the primary, it stands for the hold at most.
+    peak(&mut e, -0.5, 1000);
+    s.render(&e, 1000);
+    assert!(meter_of(&s.render(&e, 1000 + crate::engine::METER_HOLD_MS - 1), 0).is_empty());
+    assert_eq!(
+        meter_of(&s.render(&e, 1000 + crate::engine::METER_HOLD_MS), 0),
+        vec![15, 0]
+    );
 }
 
 /// A live engine answered as principal `ben`.
@@ -1485,24 +1524,30 @@ fn select_waits_for_the_principal() {
 
 /// Replicas restarting in turn move the bridge's primary twice: a
 /// promote of the synced standby, then a reconnect to the replica that
-/// came back, which knows none of the selections made before. The
+/// came back, which lists none of the selections made before. The
 /// surface keeps all it shows throughout: a held fader stays held, the
-/// lit SELECT and the rings stay lit, and nothing goes out to it.
+/// lit SELECT, MUTE and duck key and the rings stay lit, the meters and
+/// CLIP keep the last frame, and nothing else goes out to it.
 #[test]
 fn a_promote_and_a_reconnect_send_the_surface_nothing() {
     let pans = [0.5, -0.3, 1.0, -1.0];
     let fader = taper::fader_to_db(0x2000);
-    let shape = json!({ "channels": (1..=4).map(|i| json!({ "id": format!("ch{i}"), "name": format!("Ch {i}"), "width": 1 })).collect::<Vec<_>>(), "buses": [] });
+    let shape = json!({ "channels": (1..=4).map(|i| json!({ "id": format!("ch{i}"), "name": format!("Ch {i}"), "width": 1 })).collect::<Vec<_>>(), "buses": [],
+        "ducks": [{ "id": "comm", "name": "Comm" }] });
+    // ch1 clips, ch2 at -20 dBFS, the duck group ducks.
+    let layout = Layout::of(&shape).expect("a layout");
+    let frame = layout.frame_with(&[-50, -2000, -6000, -6000], &[[-2000, 5000, 1]]);
     let state = |ch2: f64| {
         let channels: serde_json::Map<String, Value> = (1..=4)
             .map(|i| {
                 let f = if i == 2 { ch2 } else { -90.0 };
-                let strip = json!({ "fader": f, "mute": false, "solo": "off",
+                let strip = json!({ "fader": f, "mute": i == 3, "solo": "off",
                     "pan": { "lr": pans[i - 1] } });
                 (format!("ch{i}"), strip)
             })
             .collect();
-        json!({ "channels": channels, "consoles": [] })
+        json!({ "channels": channels, "consoles": [],
+            "ducks": { "comm": { "mode": "auto", "hold": false } } })
     };
     let at = |replica: &str, role: &str| json!({ "id": replica, "role": role });
     let msg = |link: crate::engine::LinkId, e: &mut Engine, m: Value, now: u64| {
@@ -1553,7 +1598,8 @@ fn a_promote_and_a_reconnect_send_the_surface_nothing() {
         s.event(&ev, &mut e, 1);
     }
     e.take_actions();
-    s.render(&e, 1);
+    let initial = s.render(&e, 1);
+    assert!(initial.contains(&(0, mcu::led(Key::Mute(2), Led::On))));
 
     // SELECT on strip 1, which a screen of the same principal follows;
     // strip 2's fader held and moved.
@@ -1586,8 +1632,24 @@ fn a_promote_and_a_reconnect_send_the_surface_nothing() {
     for ev in e.take_events() {
         s.event(&ev, &mut e, 30);
     }
+    e.binary(1, &frame, 30);
     let shown = s.render(&e, 30);
-    assert!(shown.contains(&(0, mcu::led(Key::Select(0), Led::On))));
+    for lit in [
+        mcu::led(Key::Select(0), Led::On),
+        mcu::led(Key::Function(0), Led::On),
+    ] {
+        assert!(
+            shown.contains(&(0, lit.clone())),
+            "{lit:02x?} in {shown:02x?}"
+        );
+    }
+    // The meter levels and CLIP: sent again with every frame, and never
+    // anything else.
+    let levels: Vec<Vec<u8>> = (shown.iter())
+        .filter(|(_, m)| m[0] == 0xd0 && !matches!(m[1] & 0x0f, 0 | 15))
+        .map(|(_, m)| m.clone())
+        .collect();
+    assert_eq!(levels.len(), 3, "{shown:02x?}");
     let held = HashSet::from(["/channels/ch2/fader".to_owned()]);
     assert_eq!(s.touching(), held);
 
@@ -1599,12 +1661,16 @@ fn a_promote_and_a_reconnect_send_the_surface_nothing() {
                     s: &mut Surface,
                     from: u64,
                     to: u64,
-                    links: &[(crate::engine::LinkId, &str)]| {
+                    links: &[(crate::engine::LinkId, &str)],
+                    frames: Option<crate::engine::LinkId>| {
         let mut connects = Vec::new();
         for now in (from..=to).step_by(10) {
             for &(link, replica) in links {
                 let ping = json!({ "type": "ping", "replica": at(replica, "leader"), "t": now });
                 e.received(link, &ping.to_string(), now);
+            }
+            if let Some(link) = frames.filter(|_| now.is_multiple_of(40)) {
+                e.binary(link, &frame, now);
             }
             e.tick(now);
             s.tick(e, now);
@@ -1624,53 +1690,58 @@ fn a_promote_and_a_reconnect_send_the_surface_nothing() {
         }
         connects
     };
-    pass(&mut e, &mut s, 40, 500, &[(1, "r1"), (2, "r2")]);
+    pass(&mut e, &mut s, 40, 500, &[(1, "r1"), (2, "r2")], Some(1));
 
-    // r1 restarts: the standby is promoted and answers, and r2's
-    // selections, which never listed the screen on r1, change for a
-    // screen of someone else.
-    e.closed(1, 510);
+    // r1 stops answering: it is told dead, the standby is promoted and
+    // answers, and r2's selections, which never listed the screen on r1,
+    // change for a screen of someone else.
+    pass(&mut e, &mut s, 510, 1300, &[(2, "r2")], None);
     msg(
         2,
         &mut e,
         json!({ "type": "resume", "replica": at("r2", "leader"), "you": you,
         "epoch": "1", "revision": 6, "deltas": [] }),
-        520,
+        1310,
     );
     msg(
         2,
         &mut e,
         json!({ "type": "selections", "replica": at("r2", "leader"),
         "selections": [{ "session": ana, "element": "ch3" }] }),
-        530,
+        1320,
     );
-    pass(&mut e, &mut s, 540, 1500, &[(2, "r2")]);
+    pass(&mut e, &mut s, 1330, 2200, &[(2, "r2")], Some(2));
 
     // r2 restarts while r1 is not back as a standby yet: the bridge
     // reconnects to r1, whose snapshot still has the fader this
     // session's, and whose selections are empty.
-    e.closed(2, 1510);
-    let connects = pass(&mut e, &mut s, 1520, 1800, &[]);
+    e.closed(2, 2210);
+    let connects = pass(&mut e, &mut s, 2220, 2500, &[], None);
     let &(link, endpoint) = connects.last().expect("reconnects");
     assert_eq!(endpoint, 0);
-    e.opened(link, 1810);
+    e.opened(link, 2510);
     msg(
         link,
         &mut e,
         json!({ "type": "snapshot", "replica": at("r1", "leader"), "you": you,
         "epoch": "1", "revision": 6, "shape": shape, "state": state(fader),
         "owners": { "/channels/ch2/fader": me } }),
-        1820,
+        2520,
     );
     msg(
         link,
         &mut e,
         json!({ "type": "selections", "replica": at("r1", "leader"), "selections": [] }),
-        1820,
+        2520,
     );
-    pass(&mut e, &mut s, 1830, 3000, &[(link, "r1")]);
+    pass(&mut e, &mut s, 2530, 3500, &[(link, "r1")], Some(link));
 
-    assert!(out.is_empty(), "sent to the surface: {out:02x?}");
+    let other: Vec<&Vec<u8>> = (out.iter())
+        .map(|(_, m)| m)
+        .filter(|m| !levels.contains(m))
+        .collect();
+    assert!(other.is_empty(), "sent to the surface: {other:02x?}");
+    assert!(commands.iter().any(|m| m["type"] == "promote"));
     let ownership: Vec<&Value> = (commands.iter())
         .filter(|m| matches!(m["type"].as_str(), Some("touch" | "release" | "select")))
         .collect();
