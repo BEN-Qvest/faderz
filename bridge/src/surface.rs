@@ -903,15 +903,18 @@ impl Surface {
             Event::Requested { path, from } => {
                 tracing::info!(path, from = %short_name(from), "asked to give up a control");
             }
-            Event::Selections(list) => self.follow(list, engine),
+            Event::Selections { list, first } => self.follow(list, *first, engine),
             Event::Error(e) => tracing::warn!("{e}"),
         }
     }
 
     /// Shows on the SELECT LEDs what a screen signed in as this bridge's
     /// principal selected last, dark once that screen's selection is gone,
-    /// its panel closed or the screen left.
-    fn follow(&mut self, list: &Value, engine: &mut Engine) {
+    /// its panel closed or the screen left. The `first` list of a new
+    /// primary is only taken as where the screens stand: a replica that
+    /// restarted lists none of the selections made before, which no
+    /// screen let go of.
+    fn follow(&mut self, list: &Value, first: bool, engine: &mut Engine) {
         let Some(me) = engine.principal() else { return };
         // A closed entry selects nothing.
         let screens: BTreeMap<String, String> = (list.as_array().into_iter().flatten())
@@ -924,6 +927,10 @@ impl Surface {
                 ))
             })
             .collect();
+        if first {
+            self.screens = screens;
+            return;
+        }
         // A screen that changed to what the LEDs show followed a SELECT
         // press; one that moved elsewhere in the same message is taken.
         let changed = (screens.keys().chain(self.screens.keys())).find_map(|h| {

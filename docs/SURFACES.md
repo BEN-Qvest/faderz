@@ -321,8 +321,15 @@ The bridge speaks the protocol in
 [USAGE.md](USAGE.md#websocket) with kind `console`. After every
 snapshot or resume on a new primary connection it releases every
 control its session owns that no fader holds, touches again what a held
-fader lost, and registers its consoles again. The primary connection
-takes meter frames for the strip meters and the duck keys' LEDs.
+fader lost, and registers its consoles again. While the session's lease
+runs, as when replicas restart in turn, it still holds what it held, so
+no release or touch goes out. The surface keeps all it shows meanwhile
+and is sent only what the new primary's state changes. The first
+`selections` of a new primary are taken as where the screens stand, not
+followed: a replica that restarted lists no selection made before, and
+the SELECT LEDs stay as they were until a screen's selection changes.
+The primary connection takes meter frames for the strip meters and the
+duck keys' LEDs.
 
 A surface is sent all it shows when its session starts, and again 300
 ms, 1 s and 3 s later: an X-Touch that has just come back drops part of

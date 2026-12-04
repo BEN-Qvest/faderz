@@ -1483,6 +1483,201 @@ fn select_waits_for_the_principal() {
     assert_eq!(select_led(&mut s, &e), None, "the snapshot named nobody");
 }
 
+/// Replicas restarting in turn move the bridge's primary twice: a
+/// promote of the synced standby, then a reconnect to the replica that
+/// came back, which knows none of the selections made before. The
+/// surface keeps all it shows throughout: a held fader stays held, the
+/// lit SELECT and the rings stay lit, and nothing goes out to it.
+#[test]
+fn a_promote_and_a_reconnect_send_the_surface_nothing() {
+    let pans = [0.5, -0.3, 1.0, -1.0];
+    let fader = taper::fader_to_db(0x2000);
+    let shape = json!({ "channels": (1..=4).map(|i| json!({ "id": format!("ch{i}"), "name": format!("Ch {i}"), "width": 1 })).collect::<Vec<_>>(), "buses": [] });
+    let state = |ch2: f64| {
+        let channels: serde_json::Map<String, Value> = (1..=4)
+            .map(|i| {
+                let f = if i == 2 { ch2 } else { -90.0 };
+                let strip = json!({ "fader": f, "mute": false, "solo": "off",
+                    "pan": { "lr": pans[i - 1] } });
+                (format!("ch{i}"), strip)
+            })
+            .collect();
+        json!({ "channels": channels, "consoles": [] })
+    };
+    let at = |replica: &str, role: &str| json!({ "id": replica, "role": role });
+    let msg = |link: crate::engine::LinkId, e: &mut Engine, m: Value, now: u64| {
+        e.received(link, &m.to_string(), now);
+    };
+    let mut e = engine(2);
+    let mine = screen("ben", "aaaaaaaaaaaaaaaaaaaaaa", "ui");
+    let ana = screen("ana", "bbbbbbbbbbbbbbbbbbbbbb", "ui");
+    let you = json!({ "principal": "ben", "kind": "console", "connection": "c1" });
+    e.start(0);
+    e.opened(1, 0);
+    msg(
+        1,
+        &mut e,
+        json!({ "type": "snapshot", "replica": at("r1", "leader"), "you": you,
+        "epoch": "1", "revision": 5, "shape": shape, "state": state(-90.0), "owners": {} }),
+        0,
+    );
+    msg(
+        1,
+        &mut e,
+        json!({ "type": "selections", "replica": at("r1", "leader"), "selections": [] }),
+        0,
+    );
+    // The standby on the other replica, synced.
+    let standby = Action::Connect {
+        link: 2,
+        endpoint: 1,
+    };
+    assert!(e.take_actions().contains(&standby));
+    e.opened(2, 1);
+    msg(
+        2,
+        &mut e,
+        json!({ "type": "resume", "replica": at("r2", "follower"), "you": you,
+        "epoch": "1", "revision": 5, "deltas": [] }),
+        1,
+    );
+    msg(
+        2,
+        &mut e,
+        json!({ "type": "selections", "replica": at("r2", "follower"), "selections": [] }),
+        1,
+    );
+    let mut s = Surface::new(units(1), None).without_refresh();
+    s.register(&mut e, 1);
+    for ev in e.take_events() {
+        s.event(&ev, &mut e, 1);
+    }
+    e.take_actions();
+    s.render(&e, 1);
+
+    // SELECT on strip 1, which a screen of the same principal follows;
+    // strip 2's fader held and moved.
+    key(&mut s, &mut e, 24, true, 10);
+    msg(
+        1,
+        &mut e,
+        json!({ "type": "selections", "replica": at("r1", "leader"),
+        "selections": [{ "session": mine, "element": "ch1" }] }),
+        11,
+    );
+    s.input(0, &[0x90, 105, 0x7f], &mut e, 20);
+    s.input(0, &[0xe1, 0, 0x40], &mut e, 21);
+    let commands = sent(&e.take_actions(), 1);
+    let me =
+        json!({ "principal": "ben", "handle": e.handle(), "kind": "console", "connection": "c1" });
+    let origins: Vec<Value> = (commands.iter())
+        .filter(|m| m["type"] == "touch" || m["type"] == "set")
+        .map(|m| json!({ "owner": me, "commandId": m["id"], "seq": m["seq"] }))
+        .collect();
+    assert_eq!(origins.len(), 2, "{commands:?}");
+    let applied = json!({ "type": "delta", "revision": 6, "origins": origins,
+        "changes": [{ "path": "/channels/ch2/fader", "value": fader }],
+        "owners": [{ "path": "/channels/ch2/fader", "owner": me }] });
+    for (link, replica, role) in [(1, "r1", "leader"), (2, "r2", "follower")] {
+        let mut d = applied.clone();
+        d["replica"] = at(replica, role);
+        msg(link, &mut e, d, 30);
+    }
+    for ev in e.take_events() {
+        s.event(&ev, &mut e, 30);
+    }
+    let shown = s.render(&e, 30);
+    assert!(shown.contains(&(0, mcu::led(Key::Select(0), Led::On))));
+    let held = HashSet::from(["/channels/ch2/fader".to_owned()]);
+    assert_eq!(s.touching(), held);
+
+    // Time passes with `links` beating; what goes to faderz and to the
+    // surface is kept.
+    let mut out = Vec::new();
+    let mut commands = Vec::new();
+    let mut pass = |e: &mut Engine,
+                    s: &mut Surface,
+                    from: u64,
+                    to: u64,
+                    links: &[(crate::engine::LinkId, &str)]| {
+        let mut connects = Vec::new();
+        for now in (from..=to).step_by(10) {
+            for &(link, replica) in links {
+                let ping = json!({ "type": "ping", "replica": at(replica, "leader"), "t": now });
+                e.received(link, &ping.to_string(), now);
+            }
+            e.tick(now);
+            s.tick(e, now);
+            for ev in e.take_events() {
+                s.event(&ev, e, now);
+            }
+            for a in e.take_actions() {
+                match a {
+                    Action::Connect { link, endpoint } => connects.push((link, endpoint)),
+                    Action::Send { text, .. } => {
+                        commands.push(serde_json::from_str::<Value>(&text).unwrap())
+                    }
+                    Action::Close { .. } => {}
+                }
+            }
+            out.extend(s.render(e, now));
+        }
+        connects
+    };
+    pass(&mut e, &mut s, 40, 500, &[(1, "r1"), (2, "r2")]);
+
+    // r1 restarts: the standby is promoted and answers, and r2's
+    // selections, which never listed the screen on r1, change for a
+    // screen of someone else.
+    e.closed(1, 510);
+    msg(
+        2,
+        &mut e,
+        json!({ "type": "resume", "replica": at("r2", "leader"), "you": you,
+        "epoch": "1", "revision": 6, "deltas": [] }),
+        520,
+    );
+    msg(
+        2,
+        &mut e,
+        json!({ "type": "selections", "replica": at("r2", "leader"),
+        "selections": [{ "session": ana, "element": "ch3" }] }),
+        530,
+    );
+    pass(&mut e, &mut s, 540, 1500, &[(2, "r2")]);
+
+    // r2 restarts while r1 is not back as a standby yet: the bridge
+    // reconnects to r1, whose snapshot still has the fader this
+    // session's, and whose selections are empty.
+    e.closed(2, 1510);
+    let connects = pass(&mut e, &mut s, 1520, 1800, &[]);
+    let &(link, endpoint) = connects.last().expect("reconnects");
+    assert_eq!(endpoint, 0);
+    e.opened(link, 1810);
+    msg(
+        link,
+        &mut e,
+        json!({ "type": "snapshot", "replica": at("r1", "leader"), "you": you,
+        "epoch": "1", "revision": 6, "shape": shape, "state": state(fader),
+        "owners": { "/channels/ch2/fader": me } }),
+        1820,
+    );
+    msg(
+        link,
+        &mut e,
+        json!({ "type": "selections", "replica": at("r1", "leader"), "selections": [] }),
+        1820,
+    );
+    pass(&mut e, &mut s, 1830, 3000, &[(link, "r1")]);
+
+    assert!(out.is_empty(), "sent to the surface: {out:02x?}");
+    let ownership: Vec<&Value> = (commands.iter())
+        .filter(|m| matches!(m["type"].as_str(), Some("touch" | "release" | "select")))
+        .collect();
+    assert!(ownership.is_empty(), "sent to faderz: {ownership:?}");
+    assert_eq!(s.touching(), held);
+}
+
 #[test]
 fn everything_is_sent_again_a_little_at_a_time_so_a_surface_that_lost_it_recovers() {
     let mut e = live(1);

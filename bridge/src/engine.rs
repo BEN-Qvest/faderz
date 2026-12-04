@@ -97,8 +97,10 @@ pub enum Event {
     /// A refusal or failure that concerns no control of a strip.
     Error(String),
     /// What every session has selected, from the primary: entries of
-    /// `session` (an owner record) and `element`.
-    Selections(Value),
+    /// `session` (an owner record) and `element`. `first` on the first
+    /// list from a primary connection after another one's: it says what
+    /// the new primary knows, not what changed.
+    Selections { list: Value, first: bool },
 }
 
 /// Round-trip time estimate, as TCP keeps it (RFC 6298).
@@ -194,6 +196,8 @@ struct Link {
     synced: bool,
     /// Opened to hand the session over to a new credential.
     handover: bool,
+    /// The last selections heard on it.
+    selections: Option<Value>,
 }
 
 impl Link {
@@ -302,6 +306,8 @@ pub struct Engine {
     closed: Option<LinkId>,
     /// The principal the primary connection was answered as.
     principal: Option<String>,
+    /// The link the last selections went to the surface from.
+    selections_from: Option<LinkId>,
     consoles: BTreeMap<String, Console>,
     /// Registrations refused with 409 in a row, and when they go out again.
     console_refusals: u32,
@@ -364,6 +370,7 @@ impl Engine {
             selection: None,
             closed: None,
             principal: None,
+            selections_from: None,
             consoles: BTreeMap::new(),
             console_refusals: 0,
             console_retry_at: None,
@@ -574,6 +581,7 @@ impl Engine {
             replicas: None,
             synced: false,
             handover: false,
+            selections: None,
         });
         self.actions.push(Action::Connect { link: id, endpoint });
         id
@@ -720,6 +728,16 @@ impl Engine {
         });
         self.send(link, &promote);
         self.resync(false, now);
+        // What it heard as a standby is what later lists change from.
+        if let Some(list) = self.link(link).and_then(|l| l.selections.clone()) {
+            self.selections(link, list);
+        }
+    }
+
+    fn selections(&mut self, link: LinkId, list: Value) {
+        let first = self.selections_from.is_some_and(|l| l != link);
+        self.selections_from = Some(link);
+        self.events.push(Event::Selections { list, first });
     }
 
     fn resync(&mut self, full: bool, now: u64) {
@@ -926,9 +944,12 @@ impl Engine {
                 self.send(link, &json!({ "type": "resync" }));
                 self.sync_by = Some(now + self.sync_timeout());
             }
-            "selections" if role == Role::Primary => {
-                self.events
-                    .push(Event::Selections(msg["selections"].clone()));
+            "selections" => {
+                let list = msg["selections"].clone();
+                self.link_mut(link).expect("present").selections = Some(list.clone());
+                if role == Role::Primary {
+                    self.selections(link, list);
+                }
             }
             "controlRequest" if role == Role::Primary => {
                 if let Some(path) = msg["path"].as_str() {

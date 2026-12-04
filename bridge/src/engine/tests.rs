@@ -256,6 +256,68 @@ fn a_silent_primary_is_dead_after_750_ms_and_the_synced_standby_is_promoted() {
     assert_eq!(e.take_events().last(), Some(&Event::Synced));
 }
 
+/// Selections are each replica's view: the first list of a new primary
+/// connection is marked, a promoted standby's being the one it heard as a
+/// standby.
+#[test]
+fn the_first_selections_of_a_new_primary_are_marked() {
+    let list = |n: u64| json!([{ "session": { "handle": "h" }, "element": format!("ch{n}") }]);
+    let selections = |n: u64| {
+        json!({ "type": "selections", "replica": { "id": "r", "role": "leader" }, "selections": list(n) })
+            .to_string()
+    };
+    let events = |e: &mut Engine| -> Vec<Event> {
+        e.take_events()
+            .into_iter()
+            .filter(|ev| matches!(ev, Event::Selections { .. }))
+            .collect()
+    };
+    let mut e = live(2);
+    e.received(1, &selections(1), 1);
+    e.received(1, &selections(2), 2);
+    assert_eq!(
+        events(&mut e),
+        vec![
+            Event::Selections {
+                list: list(1),
+                first: false
+            },
+            Event::Selections {
+                list: list(2),
+                first: false
+            },
+        ],
+        "the first connection's lists change from nothing"
+    );
+    let sb = e.standby().unwrap().id;
+    e.opened(sb, 3);
+    e.received(
+        sb,
+        &json!({ "type": "resume", "replica": { "id": "r2", "role": "follower" },
+        "you": {}, "epoch": "1", "revision": 5, "deltas": [] })
+        .to_string(),
+        4,
+    );
+    e.received(sb, &selections(3), 5);
+    assert!(events(&mut e).is_empty(), "a standby's list is kept");
+    e.closed(1, 6);
+    assert_eq!(
+        events(&mut e),
+        vec![Event::Selections {
+            list: list(3),
+            first: true
+        }]
+    );
+    e.received(sb, &selections(4), 7);
+    assert_eq!(
+        events(&mut e),
+        vec![Event::Selections {
+            list: list(4),
+            first: false
+        }]
+    );
+}
+
 #[test]
 fn deadlines_grow_with_the_measured_round_trip() {
     let mut e = live(1);
