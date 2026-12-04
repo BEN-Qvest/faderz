@@ -99,8 +99,15 @@ pub enum Event {
     /// What every session has selected, from the primary: entries of
     /// `session` (an owner record) and `element`. `first` on the first
     /// list from a primary connection after another one's: it says what
-    /// the new primary knows, not what changed.
-    Selections { list: Value, first: bool },
+    /// the new primary knows, not what changed. `stale` on a first list
+    /// whose connection had not delivered a revision past the one the
+    /// list shown last came with: a replica behind the old primary can
+    /// list a selection older than the one shown.
+    Selections {
+        list: Value,
+        first: bool,
+        stale: bool,
+    },
 }
 
 /// Round-trip time estimate, as TCP keeps it (RFC 6298).
@@ -196,8 +203,10 @@ struct Link {
     synced: bool,
     /// Opened to hand the session over to a new credential.
     handover: bool,
-    /// The last selections heard on it.
-    selections: Option<Value>,
+    /// The last revision heard on it.
+    revision: u64,
+    /// The last selections heard on it, and its revision then.
+    selections: Option<(Value, u64)>,
 }
 
 impl Link {
@@ -308,6 +317,8 @@ pub struct Engine {
     principal: Option<String>,
     /// The link the last selections went to the surface from.
     selections_from: Option<LinkId>,
+    /// The revision of the link the last selections came on, then.
+    selections_revision: u64,
     consoles: BTreeMap<String, Console>,
     /// Registrations refused with 409 in a row, and when they go out again.
     console_refusals: u32,
@@ -373,6 +384,7 @@ impl Engine {
             closed: None,
             principal: None,
             selections_from: None,
+            selections_revision: 0,
             consoles: BTreeMap::new(),
             console_refusals: 0,
             console_retry_at: None,
@@ -611,6 +623,7 @@ impl Engine {
             replicas: None,
             synced: false,
             handover: false,
+            revision: 0,
             selections: None,
         });
         self.actions.push(Action::Connect { link: id, endpoint });
@@ -759,15 +772,17 @@ impl Engine {
         self.send(link, &promote);
         self.resync(false, now);
         // What it heard as a standby is what later lists change from.
-        if let Some(list) = self.link(link).and_then(|l| l.selections.clone()) {
-            self.selections(link, list);
+        if let Some((list, revision)) = self.link(link).and_then(|l| l.selections.clone()) {
+            self.selections(link, list, revision);
         }
     }
 
-    fn selections(&mut self, link: LinkId, list: Value) {
+    fn selections(&mut self, link: LinkId, list: Value, revision: u64) {
         let first = self.selections_from.is_some_and(|l| l != link);
+        let stale = first && revision <= self.selections_revision;
         self.selections_from = Some(link);
-        self.events.push(Event::Selections { list, first });
+        self.selections_revision = revision;
+        self.events.push(Event::Selections { list, first, stale });
     }
 
     fn resync(&mut self, full: bool, now: u64) {
@@ -921,6 +936,11 @@ impl Engine {
         if let Some(id) = msg["replica"]["id"].as_str() {
             l.replica = Some(id.to_owned());
         }
+        if matches!(msg["type"].as_str(), Some("snapshot" | "resume" | "delta"))
+            && let Some(r) = msg["revision"].as_u64()
+        {
+            l.revision = l.revision.max(r);
+        }
         let role = l.role;
         match msg["type"].as_str().unwrap_or_default() {
             "ping" => self.send(link, &json!({ "type": "pong", "t": msg["t"] })),
@@ -977,9 +997,11 @@ impl Engine {
             }
             "selections" => {
                 let list = msg["selections"].clone();
-                self.link_mut(link).expect("present").selections = Some(list.clone());
+                let l = self.link_mut(link).expect("present");
+                let revision = l.revision;
+                l.selections = Some((list.clone(), revision));
                 if role == Role::Primary {
-                    self.selections(link, list);
+                    self.selections(link, list, revision);
                 }
             }
             "controlRequest" if role == Role::Primary => {
@@ -1008,6 +1030,7 @@ impl Engine {
         }
         if other_history {
             tracing::warn!("the cluster started a new history; taking its state");
+            self.selections_revision = 0;
         }
         let answering = self.sync == Sync::Syncing;
         self.mirror.snapshot(msg);

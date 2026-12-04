@@ -280,11 +280,13 @@ fn the_first_selections_of_a_new_primary_are_marked() {
         vec![
             Event::Selections {
                 list: list(1),
-                first: false
+                first: false,
+                stale: false,
             },
             Event::Selections {
                 list: list(2),
-                first: false
+                first: false,
+                stale: false,
             },
         ],
         "the first connection's lists change from nothing"
@@ -298,6 +300,11 @@ fn the_first_selections_of_a_new_primary_are_marked() {
         .to_string(),
         4,
     );
+    // The standby's replica is past the revision the shown list came
+    // with: its list is newer.
+    let delta =
+        json!({ "type": "delta", "replica": { "id": "r2", "role": "follower" }, "revision": 6 });
+    e.received(sb, &delta.to_string(), 5);
     e.received(sb, &selections(3), 5);
     assert!(events(&mut e).is_empty(), "a standby's list is kept");
     e.closed(1, 6);
@@ -305,7 +312,8 @@ fn the_first_selections_of_a_new_primary_are_marked() {
         events(&mut e),
         vec![Event::Selections {
             list: list(3),
-            first: true
+            first: true,
+            stale: false,
         }]
     );
     e.received(sb, &selections(4), 7);
@@ -313,7 +321,8 @@ fn the_first_selections_of_a_new_primary_are_marked() {
         events(&mut e),
         vec![Event::Selections {
             list: list(4),
-            first: false
+            first: false,
+            stale: false,
         }]
     );
 }

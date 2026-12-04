@@ -907,7 +907,9 @@ impl Surface {
             Event::Requested { path, from } => {
                 tracing::info!(path, from = %short_name(from), "asked to give up a control");
             }
-            Event::Selections { list, first } => self.follow(list, *first, engine),
+            Event::Selections { list, first, stale } => {
+                self.follow(list, *first && !*stale, *first && *stale, engine)
+            }
             Event::Error(e) => tracing::warn!("{e}"),
         }
     }
@@ -916,8 +918,9 @@ impl Surface {
     /// principal selected last, dark once that screen's selection is gone,
     /// its panel closed or the screen left. The `first` list of a new
     /// primary is a baseline: only a screen it lists with another
-    /// selection than the list before is followed.
-    fn follow(&mut self, list: &Value, first: bool, engine: &mut Engine) {
+    /// selection than the list before is followed. A `stale` one may be
+    /// older than what is shown, and only stands as the baseline.
+    fn follow(&mut self, list: &Value, first: bool, stale: bool, engine: &mut Engine) {
         let Some(me) = engine.principal() else { return };
         // A closed entry selects nothing.
         let screens: BTreeMap<String, String> = (list.as_array().into_iter().flatten())
@@ -935,8 +938,9 @@ impl Surface {
         // In the first list of a new primary only a screen listed before
         // and still listed can have changed: one missing need not have
         // let go, and one listed anew need not have selected since.
-        let known =
-            |h: &&String| !first || (screens.contains_key(*h) && self.screens.contains_key(*h));
+        let known = |h: &&String| {
+            !stale && (!first || (screens.contains_key(*h) && self.screens.contains_key(*h)))
+        };
         let changed = (screens.keys().chain(self.screens.keys()))
             .filter(known)
             .find_map(|h| {

@@ -1774,7 +1774,15 @@ fn the_first_list_of_a_new_primary_follows_only_a_screen_that_changed() {
     let a = screen("ben", "aaaaaaaaaaaaaaaaaaaaaa", "ui");
     let b = screen("ben", "cccccccccccccccccccccc", "ui");
     let first = |s: &mut Surface, e: &mut Engine, list: Value| {
-        s.event(&Event::Selections { list, first: true }, e, 0);
+        s.event(
+            &Event::Selections {
+                list,
+                first: true,
+                stale: false,
+            },
+            e,
+            0,
+        );
     };
     selections(&mut s, &mut e, json!([{ "session": a, "element": "ch1" }]));
     assert_eq!(select_led(&mut s, &e), Some(Led::On));
@@ -1866,6 +1874,83 @@ fn a_promoted_standby_hands_over_its_selections() {
         "{out:02x?}"
     );
     assert!(out.contains(&(0, mcu::led(Key::Select(0), Led::Off))));
+}
+
+/// A standby whose replica is behind the old primary's can list an older
+/// selection than the one shown. Handed over on a promote, it stands as
+/// the baseline only: the LED does not step back, and the replica's next
+/// list, once it caught up, changes nothing.
+#[test]
+fn a_standby_behind_hands_over_no_older_selection() {
+    let ids: Vec<Value> = (1..=3)
+        .map(|i| json!({ "id": format!("ch{i}"), "name": format!("Ch {i}"), "width": 1 }))
+        .collect();
+    let state: serde_json::Map<String, Value> = (1..=3)
+        .map(|i| {
+            (
+                format!("ch{i}"),
+                json!({ "fader": -90, "mute": false, "solo": "off" }),
+            )
+        })
+        .collect();
+    let you = json!({ "principal": "ben", "kind": "console", "connection": "c1" });
+    let on = |m: Value, link, e: &mut Engine, s: &mut Surface| {
+        e.received(link, &m.to_string(), 0);
+        for ev in e.take_events() {
+            s.event(&ev, e, 0);
+        }
+    };
+    let at = |replica: &str| json!({ "id": replica, "role": "leader" });
+    let list = |replica: &str, element: &str| {
+        let a = screen("ben", "aaaaaaaaaaaaaaaaaaaaaa", "ui");
+        json!({ "type": "selections", "replica": at(replica),
+            "selections": [{ "session": a, "element": element }] })
+    };
+    let select_leds = |out: &[(usize, Vec<u8>)]| -> Vec<Vec<u8>> {
+        (out.iter())
+            .filter(|(_, m)| m[0] == 0x90 && (24..32).contains(&m[1]))
+            .map(|(_, m)| m.clone())
+            .collect()
+    };
+    let mut e = engine(2);
+    let mut s = Surface::new(units(1), None);
+    e.start(0);
+    e.opened(1, 0);
+    let snapshot = json!({ "type": "snapshot", "replica": at("r1"),
+        "you": you, "epoch": "1", "revision": 5, "shape": { "channels": ids, "buses": [] },
+        "state": { "channels": state, "consoles": [] }, "owners": {} });
+    on(snapshot, 1, &mut e, &mut s);
+    on(list("r1", "ch1"), 1, &mut e, &mut s);
+    e.opened(2, 0);
+    let resume = |revision: u64| {
+        json!({ "type": "resume", "replica": at("r2"), "you": you,
+            "epoch": "1", "revision": revision, "deltas": [] })
+    };
+    on(resume(5), 2, &mut e, &mut s);
+    on(list("r2", "ch1"), 2, &mut e, &mut s);
+    // The screen selects ch3 at revision 6, which r1 applied and r2 not.
+    on(
+        json!({ "type": "delta", "replica": at("r1"), "revision": 6 }),
+        1,
+        &mut e,
+        &mut s,
+    );
+    on(list("r1", "ch3"), 1, &mut e, &mut s);
+    let out = s.render(&e, 0);
+    assert!(out.contains(&(0, mcu::led(Key::Select(2), Led::On))));
+    // r1 goes; r2, still at ch1, is promoted, then catches up.
+    e.closed(1, 1);
+    for ev in e.take_events() {
+        s.event(&ev, &mut e, 1);
+    }
+    assert_eq!(
+        select_leds(&s.render(&e, 1)),
+        Vec::<Vec<u8>>::new(),
+        "no step back"
+    );
+    on(resume(6), 2, &mut e, &mut s);
+    on(list("r2", "ch3"), 2, &mut e, &mut s);
+    assert_eq!(select_leds(&s.render(&e, 2)), Vec::<Vec<u8>>::new());
 }
 
 #[test]
