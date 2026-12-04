@@ -45,7 +45,8 @@
 ! touch /ducks/comm/hold ; set /ducks/comm/hold true ; set /ducks/comm/mode "on" ; release /ducks/comm/hold
 # Unanswered, the latches are dropped after 3 s: both groups show their
 # state, auto. A key then lights while its group ducks its targets by
-# the meter frames, and goes dark once they stop for 120 ms.
+# the meter frames, and goes dark once they stop for 120 ms and faderz
+# is heard from after that.
 + 3000
 < 90 36 00, 90 37 00
 ~ 5000 1, 0 0
