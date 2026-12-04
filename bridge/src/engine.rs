@@ -1012,6 +1012,13 @@ impl Engine {
         if layout != self.layout {
             self.layout = layout;
             self.layout_resync_sent = false;
+            // The last frame's readings belong to the old layout's strips
+            // and groups.
+            self.peaks = Peaks {
+                frames: self.peaks.frames,
+                ..Peaks::default()
+            };
+            self.ducks.clear();
         }
         // A snapshot can stand in for the deltas that answered commands
         // sent before the request it answers: those go out again.

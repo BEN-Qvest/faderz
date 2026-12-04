@@ -649,6 +649,36 @@ fn a_meter_frame_keeps_the_duck_readings_and_another_layout_asks_once() {
     assert_eq!(resyncs(&mut e).len(), 1);
 }
 
+/// A snapshot of another meter layout drops the last frame's readings:
+/// they belong to the old layout's strips and groups, and a frame held
+/// across a failover would show them on others.
+#[test]
+fn a_new_meter_layout_drops_the_last_frames_readings() {
+    let shape = |n: usize| {
+        let channels: Vec<Value> = (1..=n)
+            .map(|i| json!({ "id": format!("ch{i}"), "width": 1 }))
+            .collect();
+        json!({ "channels": channels, "buses": [], "ducks": [{ "id": "comm" }] })
+    };
+    let mut e = engine(1);
+    e.start(0);
+    e.opened(1, 0);
+    e.received(1, &meter_snapshot("r1", 5, shape(2)), 0);
+    let layout = Layout::of(&shape(2)).unwrap();
+    e.binary(
+        1,
+        &layout.frame_with(&[-50, -2000], &[[-2000, 5000, 1]]),
+        10,
+    );
+    assert_eq!(e.peaks().dbfs, vec![-0.5, -20.0]);
+    assert!(e.duck("comm").is_some());
+    e.received(1, &meter_snapshot("r1", 6, shape(2)), 20);
+    assert_eq!(e.peaks().dbfs.len(), 2, "the same layout keeps them");
+    e.received(1, &meter_snapshot("r1", 7, shape(3)), 30);
+    assert!(e.peaks().dbfs.is_empty());
+    assert!(e.duck("comm").is_none());
+}
+
 #[test]
 fn continuous_paths_follow_the_contract() {
     for p in [
