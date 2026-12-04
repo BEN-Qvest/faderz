@@ -121,7 +121,9 @@ pub enum Command {
     },
     /// A WebSocket `select`: what the session selected, or closed, kept
     /// by every replica ([`crate::app::App::publish`]) and not in the
-    /// state. `owner` is the owner record of the connection that sent it.
+    /// state the clients see; the state keeps each session's latest for
+    /// its snapshots (`Mixer::selections`). `owner` is the owner record
+    /// of the connection that sent it.
     Select {
         id: String,
         owner: Value,

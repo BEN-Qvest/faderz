@@ -118,12 +118,14 @@ pub struct Select<'s> {
     pub closes: Option<&'s str>,
 }
 
-/// What one connection ordered of its session's selection.
+/// What one connection sent of its session's selection.
 #[derive(Default)]
 pub struct Selecting {
-    /// How many selects it ordered: only the latest may be sent again
-    /// ([`App::resend_select`]).
-    pub ordered: u64,
+    /// How many select messages it sent, ordered or not: only the latest
+    /// may be sent again ([`App::resend_select`]).
+    pub sent: u64,
+    /// Whether it ordered a select, so its end orders a deselect.
+    pub ordered: bool,
     /// Whether it ended: a select is not sent again after its deselect.
     pub ended: bool,
 }
@@ -189,6 +191,10 @@ pub const COUNTERS_PERIOD: Duration = Duration::from_secs(1);
 /// How long [`App::resend_select`] waits before it sends a select the
 /// log did not take again.
 pub const SELECT_RESEND: Duration = Duration::from_millis(250);
+/// How long after its connection sent it a select is sent again at
+/// most: as long as a client sends a command again (the contract's
+/// `COMMAND_EXPIRY_MS`).
+pub const SELECT_RESEND_FOR: Duration = Duration::from_secs(3);
 /// How long a selection of a session that has not held a lease is kept:
 /// one lease.
 const SELECTION_GRACE: Duration = samplez_replica::session::LEASE;
@@ -688,18 +694,21 @@ impl App {
     /// Sends the select `select` of `from` ([`App::order_select`]) again
     /// while the log did not take it, `result` what its last submission
     /// resolved to: after [`SELECT_RESEND`], under the same id, which the
-    /// log applies at most once, and only while it is still the
-    /// `ordered`th and latest select `selecting` counts and its
-    /// connection has not ended, so a resend never lands after a newer
-    /// select or the connection's deselect. A leader change or a replica
-    /// without a quorum refuses a select; a refusal no resend can change
-    /// ends it.
+    /// log applies at most once, and only while it is still the `nth`
+    /// and latest select message `selecting` counts, its connection has
+    /// not ended, and its connection sent it at `since` at most
+    /// [`SELECT_RESEND_FOR`] ago. So a resend never lands after a newer
+    /// select or the connection's deselect, and an old primary left open
+    /// after a failover stops before it could land over the session's
+    /// newer select on the new one. A leader change or a replica without
+    /// a quorum refuses a select; a refusal no resend can change ends it.
     pub async fn resend_select(
         &self,
         from: &Owner,
         select: Select<'_>,
         selecting: &Mutex<Selecting>,
-        ordered: u64,
+        nth: u64,
+        since: Instant,
         mut result: Result<Ack, NotApplied>,
     ) {
         loop {
@@ -710,7 +719,7 @@ impl App {
             tokio::time::sleep(SELECT_RESEND).await;
             let submitted = {
                 let s = selecting.lock().expect("selecting lock poisoned");
-                if s.ended || s.ordered != ordered {
+                if s.ended || s.sent != nth || since.elapsed() >= SELECT_RESEND_FOR {
                     return;
                 }
                 self.order_select(from, select)

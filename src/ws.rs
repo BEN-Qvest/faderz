@@ -91,7 +91,7 @@ impl Drop for Deselect {
             s.ended = true;
             s.ordered
         };
-        if ordered == 0 || self.app.stopping() {
+        if !ordered || self.app.stopping() {
             return;
         }
         let (app, from) = (self.app.clone(), self.from.clone());
@@ -332,12 +332,15 @@ fn on_message<'a>(
                 closes: closes.as_deref(),
             };
             // Counted and submitted under one lock, so the count names
-            // the latest submitted.
-            let (submitted, ordered) = {
+            // the latest sent; one not ordered counts too, so an older
+            // one is not sent again over it.
+            let since = tokio::time::Instant::now();
+            let (submitted, nth) = {
                 let mut s = selecting.lock().expect("selecting lock poisoned");
+                s.sent += 1;
                 let submitted = app.order_select(&connect.owner, select);
-                s.ordered += u64::from(submitted.is_some());
-                (submitted, s.ordered)
+                s.ordered |= submitted.is_some();
+                (submitted, s.sent)
             };
             let Some(submitted) = submitted else {
                 return Reply::Now(None);
@@ -356,7 +359,9 @@ fn on_message<'a>(
                             element: element.as_deref(),
                             closes: closes.as_deref(),
                         };
-                        (owned.resend_select(&from, select, &selecting, ordered, result)).await;
+                        let resend =
+                            owned.resend_select(&from, select, &selecting, nth, since, result);
+                        resend.await;
                     });
                 }
                 None

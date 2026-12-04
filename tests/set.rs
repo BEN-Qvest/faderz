@@ -465,8 +465,10 @@ fn a_selection_outlasts_every_replica_restarting_in_turn() {
         clients.block_on(lists(from, &handle, "ch1", &format!("faderz-{n}")));
     }
     for n in 0..REPLICAS {
-        links[n].1.abort();
+        // Stopped first, so its connections end as the replica stops,
+        // as a rolling restart ends them, and never as a client closing.
         nodes.remove(n).stop();
+        links[n].1.abort();
         nodes.insert(n, members.node(n, None));
         clients.block_on(formed(&servers(&nodes)));
         links[n] =

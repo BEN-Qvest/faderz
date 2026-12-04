@@ -623,10 +623,12 @@ async fn a_connections_selects_end_on_the_last_it_sent() {
 
 /// A select the log did not take, as during a leader change, is sent
 /// again under its id until applied, while it is the latest its
-/// connection ordered and the connection is open; never after a newer
-/// select or the connection's end, which would undo them, and not after
-/// a refusal a resend does not change. Each resend is awaited, so the
-/// state shows at once whether one was applied.
+/// connection sent and the connection is open; never after a newer
+/// select or the connection's end, which would undo them, nor once it
+/// is older than a client resends a command, as an old primary's would
+/// be by the time it lands over the session's select on the new one,
+/// and not after a refusal a resend does not change. Each resend is
+/// awaited, so the state shows at once whether one was applied.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_select_the_log_did_not_take_is_sent_again_while_it_is_the_latest() {
     let (app, _dir) = app().await;
@@ -637,7 +639,7 @@ async fn a_select_the_log_did_not_take_is_sent_again_while_it_is_the_latest() {
             .any(|s| s["session"] == session)
     };
     let lost = |reason| Err(NotApplied::new(reason, "not taken"));
-    let resend = |session: &'static str, ordered: u64, latest: u64, ended: bool, reason| {
+    let resend = |session: &'static str, nth: u64, sent: u64, ended: bool, age, reason| {
         let app = app.clone();
         async move {
             let o = owner(session);
@@ -650,28 +652,34 @@ async fn a_select_the_log_did_not_take_is_sent_again_while_it_is_the_latest() {
                 closes: None,
             };
             let selecting = Mutex::new(Selecting {
-                ordered: latest,
+                sent,
+                ordered: true,
                 ended,
             });
+            let since = Instant::now().checked_sub(age).unwrap();
             let result = lost(reason);
             tokio::time::timeout(
                 Duration::from_secs(5),
-                app.resend_select(&o, select, &selecting, ordered, result),
+                app.resend_select(&o, select, &selecting, nth, since, result),
             )
             .await
             .expect("resent and applied, or given up");
         }
     };
-    resend("s-a", 1, 1, false, Reason::Unavailable).await;
+    let new = Duration::ZERO;
+    resend("s-a", 1, 1, false, new, Reason::Unavailable).await;
     assert!(kept("s-a"), "the latest, its connection open");
-    resend("s-n", 1, 1, false, Reason::NotCommitable).await;
+    resend("s-n", 1, 1, false, new, Reason::NotCommitable).await;
     assert!(kept("s-n"), "refused by a replica without a quorum");
-    resend("s-b", 1, 2, false, Reason::Unavailable).await;
-    assert!(!kept("s-b"), "a newer select ordered since");
-    resend("s-c", 1, 1, true, Reason::Unavailable).await;
+    resend("s-b", 1, 2, false, new, Reason::Unavailable).await;
+    assert!(!kept("s-b"), "a newer select sent since");
+    resend("s-c", 1, 1, true, new, Reason::Unavailable).await;
     assert!(!kept("s-c"), "its connection ended");
-    resend("s-d", 1, 1, false, Reason::Invalid).await;
+    resend("s-d", 1, 1, false, new, Reason::Invalid).await;
     assert!(!kept("s-d"), "a refusal a resend does not change");
+    let old = SELECT_RESEND_FOR - SELECT_RESEND / 2;
+    resend("s-e", 1, 1, false, old, Reason::NotCommitable).await;
+    assert!(!kept("s-e"), "sent too long ago");
 }
 
 /// A replica that starts or installs a snapshot lists the selections
