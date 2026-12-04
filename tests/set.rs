@@ -3,6 +3,7 @@
 //! memory: a write sent to any replica reaches the clients of every
 //! other.
 
+use std::borrow::Borrow;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use faderz::server::{Server, SetParts};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
@@ -31,19 +33,84 @@ fn shape() -> Value {
 }
 
 async fn start_set(at: &Path, markers: Arc<Memory>) -> Vec<Server> {
-    let tls = certificates(at, REPLICAS);
-    // Bound before any replica starts, and handed to it: no other test
-    // can take the port between.
-    let listeners: Vec<std::net::TcpListener> = (0..REPLICAS)
-        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
-        .collect();
-    let ports: Vec<u16> = (listeners.iter())
-        .map(|l| l.local_addr().unwrap().port())
-        .collect();
-    let peers: Vec<String> = ports.iter().map(|p| format!("localhost:{p}")).collect();
-    let listener = json!({ "bind": "127.0.0.1", "port": 0 });
+    let (members, listeners) = Members::new(at, markers);
     let mut servers = Vec::new();
-    for (n, listener_n) in listeners.into_iter().enumerate() {
+    for (n, listener) in listeners.into_iter().enumerate() {
+        servers.push(members.start(n, listener).await);
+    }
+    servers
+}
+
+/// What every replica of a set starts with, kept so that one can start
+/// again where it stopped.
+struct Members {
+    at: std::path::PathBuf,
+    markers: Arc<Memory>,
+    tls: Vec<Value>,
+    ports: Vec<u16>,
+}
+
+impl Members {
+    /// The members and their peer listeners, bound before any replica
+    /// starts and handed to it: no other test can take a port between.
+    fn new(at: &Path, markers: Arc<Memory>) -> (Members, Vec<std::net::TcpListener>) {
+        let listeners: Vec<std::net::TcpListener> = (0..REPLICAS)
+            .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+            .collect();
+        let members = Members {
+            at: at.to_path_buf(),
+            markers,
+            tls: certificates(at, REPLICAS),
+            ports: (listeners.iter())
+                .map(|l| l.local_addr().unwrap().port())
+                .collect(),
+        };
+        (members, listeners)
+    }
+
+    /// Starts replica `n` on its peer `listener`.
+    async fn start(&self, n: usize, listener: std::net::TcpListener) -> Server {
+        let (config, shape, name, parts) = self.config(n, listener);
+        Server::start_with(&config, shape, name, None, Some(parts))
+            .await
+            .unwrap()
+    }
+
+    /// Starts replica `n` on a runtime of its own, as a process of its
+    /// own would run, on `listener` or its peer port bound again: its
+    /// stop then ends every task it left.
+    fn node(&self, n: usize, listener: Option<std::net::TcpListener>) -> Node {
+        let listener = listener.unwrap_or_else(|| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                match std::net::TcpListener::bind(("127.0.0.1", self.ports[n])) {
+                    Ok(l) => break l,
+                    Err(e) => assert!(std::time::Instant::now() < deadline, "rebinding port: {e}"),
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let (config, shape, name, parts) = self.config(n, listener);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let server = runtime
+            .block_on(Server::start_with(&config, shape, name, None, Some(parts)))
+            .unwrap();
+        Node { runtime, server }
+    }
+
+    fn config(
+        &self,
+        n: usize,
+        listener_n: std::net::TcpListener,
+    ) -> (Config, faderz::shape::Shape, String, SetParts) {
+        let peers: Vec<String> = (self.ports.iter())
+            .map(|p| format!("localhost:{p}"))
+            .collect();
+        let listener = json!({ "bind": "127.0.0.1", "port": 0 });
         let config = json!({
             "listeners": { "api": listener, "ops": listener, "nmos": listener },
             "auth": { "mode": "none" },
@@ -51,28 +118,43 @@ async fn start_set(at: &Path, markers: Arc<Memory>) -> Vec<Server> {
             "replica": {
                 "name": format!("faderz-{n}"),
                 "ordinal": n,
-                "dataDir": at.join(format!("data-{n}")),
+                "dataDir": self.at.join(format!("data-{n}")),
                 "replicas": REPLICAS,
                 "peers": peers,
-                "peer": { "bind": "127.0.0.1", "port": ports[n], "tls": tls[n] },
+                "peer": { "bind": "127.0.0.1", "port": self.ports[n], "tls": self.tls[n] },
                 "marker": "memory",
             },
             "shape": shape(),
         });
         let (config, shape, name) = Config::parse(&config.to_string(), || unreachable!()).unwrap();
         let parts = SetParts {
-            markers: markers.clone(),
+            markers: self.markers.clone(),
             listener: listener_n,
             // Long, for a loaded test host.
             write_timeout: Duration::from_secs(10),
         };
-        servers.push(
-            Server::start_with(&config, shape, name, None, Some(parts))
-                .await
-                .unwrap(),
-        );
+        (config, shape, name, parts)
     }
-    servers
+}
+
+/// A replica on a runtime of its own.
+struct Node {
+    runtime: tokio::runtime::Runtime,
+    server: Server,
+}
+
+/// The servers of `nodes`.
+fn servers(nodes: &[Node]) -> Vec<&Server> {
+    nodes.iter().map(|n| &n.server).collect()
+}
+
+impl Node {
+    /// Stops the replica as SIGTERM does.
+    fn stop(self) {
+        let Node { runtime, server } = self;
+        runtime.block_on(server.stop());
+        runtime.shutdown_timeout(Duration::from_secs(5));
+    }
 }
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -101,12 +183,12 @@ async fn replica_info(server: &Server) -> Value {
 /// Waits until every replica of `servers` is a voter a leader counts and
 /// answers `/readyz` with 200: a set runs no engine, so nothing else holds
 /// it back.
-async fn formed(servers: &[Server]) {
+async fn formed<S: Borrow<Server>>(servers: &[S]) {
     let all = async {
         loop {
             let mut commitable = 0;
             for s in servers {
-                let (ready, info) = ops(s, "/readyz").await;
+                let (ready, info) = ops(s.borrow(), "/readyz").await;
                 commitable += usize::from(ready == 200 && info["commitable"] == true);
             }
             if commitable == servers.len() {
@@ -121,7 +203,7 @@ async fn formed(servers: &[Server]) {
     {
         let mut infos = Vec::new();
         for s in servers {
-            infos.push(replica_info(s).await);
+            infos.push(replica_info(s.borrow()).await);
         }
         panic!("the set did not form within 30 s: {infos:?}");
     }
@@ -129,9 +211,14 @@ async fn formed(servers: &[Server]) {
 
 /// A client of `server` past its hello.
 async fn client(server: &Server, session: &str) -> Ws {
+    link(server, session, "primary").await
+}
+
+/// A connection of `session` to `server` in `mode`, past its hello.
+async fn link(server: &Server, session: &str, mode: &str) -> Ws {
     let url = format!("ws://{}/api/v1/ws?session={session}", server.api);
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-    let hello = json!({ "type": "hello", "session": session, "kind": "ui", "mode": "primary" });
+    let hello = json!({ "type": "hello", "session": session, "kind": "ui", "mode": mode });
     ws.send(Message::text(hello.to_string())).await.unwrap();
     ws
 }
@@ -230,12 +317,13 @@ async fn alone(ws: &mut Ws, own: String, other: String) {
     }
 }
 
-/// Presence and selections are not replicated: each replica lists the
-/// sessions connected to it alone, and a selection made on one reaches
-/// that replica's connections and no other replica's. A client takes
-/// both from its primary connection (server-message.schema.json).
+/// Presence is not replicated: each replica lists the sessions
+/// connected to it alone. A selection made on one replica reaches the
+/// connections of every replica, so a screen sees a surface's SELECT
+/// whichever replica each is connected to, and goes on every replica
+/// with the connection that made it (server-message.schema.json).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn presence_and_selections_stay_on_their_replica() {
+async fn presence_stays_on_its_replica_and_selections_reach_every_one() {
     let at = scratch("presence");
     let servers = start_set(&at.0, Arc::default()).await;
     formed(&servers).await;
@@ -250,12 +338,10 @@ async fn presence_and_selections_stay_on_their_replica() {
     tokio::time::timeout(wait, alone(&mut b, handle(sb), handle(sa)))
         .await
         .expect("replica 1's presence within 10 s");
-    // A second client of replica 0 sees a's selection; b, on replica 1,
-    // never does.
+    // With b connected to replica 1 all along, replica 0's presence after
+    // a second client joins lists a and that one and still not b.
     let sc = "session-c-0123456789abcdef";
     let mut a2 = client(&servers[0], sc).await;
-    // With b connected to replica 1 all along, replica 0's presence after
-    // a2 joins lists a and a2 and still not b.
     let both = tokio::time::timeout(wait, async {
         loop {
             let m = next_of(&mut a, "presence").await;
@@ -270,36 +356,138 @@ async fn presence_and_selections_stay_on_their_replica() {
     .await
     .expect("replica 0's presence with a2 within 10 s");
     assert_eq!(both.1, [handle(sa), handle(sc)], "{}", both.0);
+    // a's selection on replica 0 reaches a2 there and b on replica 1.
     let select = json!({ "type": "select", "element": "ch1" });
+    let selected = |m: &Value| m["selections"].as_array().is_some_and(|l| !l.is_empty());
     a.send(Message::text(select.to_string())).await.unwrap();
-    let seen = tokio::time::timeout(wait, async {
+    let on_a2 = tokio::time::timeout(wait, async {
         loop {
             let m = next_of(&mut a2, "selections").await;
-            if m["selections"].as_array().is_some_and(|l| !l.is_empty()) {
+            if selected(&m) {
                 return m;
             }
         }
+    });
+    let mut seen = vec![on_a2.await.expect("a's selection on replica 0 within 10 s")];
+    let on_b = tokio::time::timeout(wait, async {
+        loop {
+            let m = next_of(&mut b, "selections").await;
+            if selected(&m) {
+                return m;
+            }
+        }
+    });
+    seen.push(on_b.await.expect("a's selection on replica 1 within 10 s"));
+    for m in seen {
+        assert_eq!(m["selections"][0]["element"], "ch1", "{m}");
+        assert_eq!(m["selections"][0]["session"]["handle"], handle(sa), "{m}");
+    }
+    // It goes from replica 1 too once a leaves.
+    drop(a);
+    tokio::time::timeout(wait, async {
+        while next_of(&mut b, "selections").await["selections"] != json!([]) {}
     })
     .await
-    .expect("a's selection on replica 0 within 10 s");
-    assert_eq!(seen["selections"][0]["element"], "ch1", "{seen}");
-    assert_eq!(
-        seen["selections"][0]["session"]["handle"],
-        handle(sa),
-        "{seen}"
-    );
-    let mut on_b = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            on_b.push(next_of(&mut b, "selections").await);
-        }
-    })
-    .await;
-    for m in &on_b {
-        assert_eq!(m["selections"], json!([]), "replica 1 sent {m}");
-    }
+    .expect("a's selection gone from replica 1 within 10 s");
     for server in servers {
         server.stop().await;
+    }
+}
+
+/// Answers `ws`'s pings, so its session's lease holds, and hands on
+/// every `selections` message it gets, until aborted.
+fn follow(mut ws: Ws) -> (mpsc::UnboundedReceiver<Value>, tokio::task::JoinHandle<()>) {
+    let (to, from) = mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        loop {
+            let m = next_of(&mut ws, "selections").await;
+            if to.send(m).is_err() {
+                return;
+            }
+        }
+    });
+    (from, task)
+}
+
+/// Waits up to 15 s for a `selections` message on `from` that lists the
+/// selection of `element` by the session `handle`.
+async fn lists(from: &mut mpsc::UnboundedReceiver<Value>, handle: &str, element: &str, of: &str) {
+    let listed = async {
+        loop {
+            let m = from.recv().await.expect("following");
+            let entries = m["selections"].as_array().into_iter().flatten();
+            if (entries.into_iter())
+                .any(|e| e["session"]["handle"] == handle && e["element"] == element)
+            {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), listed)
+        .await
+        .unwrap_or_else(|_| panic!("{of} lists no selection of {element} within 15 s"));
+}
+
+/// A selection outlasts a rolling restart: with the session connected
+/// to every replica, as a surface's primary and standby are, each
+/// replica stops and starts again in turn, the leader among them, and
+/// every replica lists the selection to the session's connections
+/// after its restart. A replica that stops orders no deselect for the
+/// connections it ends, and one that starts lists what its state keeps,
+/// as its snapshot and its log carry it, and not only what it takes
+/// from deltas.
+#[test]
+fn a_selection_outlasts_every_replica_restarting_in_turn() {
+    let at = scratch("restart");
+    let (members, listeners) = Members::new(&at.0, Arc::default());
+    let mut nodes: Vec<Node> = (listeners.into_iter().enumerate())
+        .map(|(n, l)| members.node(n, Some(l)))
+        .collect();
+    let clients = tokio::runtime::Runtime::new().unwrap();
+    clients.block_on(formed(&servers(&nodes)));
+    let session = "session-s-0123456789abcdef";
+    let handle = samplez_service::OwnerHandle::of(session)
+        .as_str()
+        .to_owned();
+    let mode = |n: usize| if n == 0 { "primary" } else { "standby" };
+    let mut links = Vec::new();
+    for (n, node) in nodes.iter().enumerate() {
+        links.push(clients.block_on(async {
+            let mut ws = link(&node.server, session, mode(n)).await;
+            if n == 0 {
+                let select = json!({ "type": "select", "element": "ch1" });
+                ws.send(Message::text(select.to_string())).await.unwrap();
+            }
+            follow(ws)
+        }));
+    }
+    for (n, (from, _)) in links.iter_mut().enumerate() {
+        clients.block_on(lists(from, &handle, "ch1", &format!("faderz-{n}")));
+    }
+    for n in 0..REPLICAS {
+        // Stopped first, so its connections end as the replica stops,
+        // as a rolling restart ends them, and never as a client closing.
+        nodes.remove(n).stop();
+        links[n].1.abort();
+        nodes.insert(n, members.node(n, None));
+        clients.block_on(formed(&servers(&nodes)));
+        links[n] =
+            clients.block_on(async { follow(link(&nodes[n].server, session, mode(n)).await) });
+        let of = format!("faderz-{n} restarted");
+        clients.block_on(lists(&mut links[n].0, &handle, "ch1", &of));
+    }
+    for (n, (from, task)) in links.iter_mut().enumerate() {
+        task.abort();
+        while let Ok(m) = from.try_recv() {
+            let entries = m["selections"].as_array().unwrap().clone();
+            assert!(
+                entries.iter().any(|e| e["session"]["handle"] == handle),
+                "faderz-{n} dropped the selection: {m}"
+            );
+        }
+    }
+    for node in nodes {
+        node.stop();
     }
 }
 

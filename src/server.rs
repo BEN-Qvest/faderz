@@ -379,8 +379,10 @@ impl Server {
     /// replica of a set first stops ordering commands and, leading, waits
     /// up to a write's timeout for every voter to hold what it appended;
     /// its engine stops once the runtime ends the replica's tasks, as the
-    /// process exits.
+    /// process exits. The connections it ends leave their selections
+    /// ([`App::stop`]).
     pub async fn stop(self) {
+        self.app.stop();
         if self.peer.is_some() {
             self.replica.quiesce(replica::WRITE_TIMEOUT).await;
         }

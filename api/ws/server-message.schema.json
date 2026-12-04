@@ -167,7 +167,7 @@
       }
     },
     "Delta": {
-      "description": "One entry of the replicated log at global revision `revision`. The server batches the commands that arrive within one processing block into one entry, so a delta may carry changes from several origins; when two commands in it write the same control, the later one wins and only its value is listed. atIndex is the sample index at which the parameter changes take effect on every replica; absent when only ownership changed. A delta carries neither changes nor owners when its entry changed nothing a client shows: a control request, which only its holder's connection receives, as a controlRequest message. origins lists every client command applied in it; absent for server-side changes (tally, console status, lease expiry, REST writes).",
+      "description": "One entry of the replicated log at global revision `revision`. The server batches the commands that arrive within one processing block into one entry, so a delta may carry changes from several origins; when two commands in it write the same control, the later one wins and only its value is listed. atIndex is the sample index at which the parameter changes take effect on every replica; absent when only ownership changed. A delta carries neither changes nor owners when its entry changed nothing a client shows: a control request, which only its holder's connection receives, as a controlRequest message, or a selection, which every connection receives in selections. origins lists every client command applied in it; absent for server-side changes (tally, console status, lease expiry, REST writes).",
       "type": "object",
       "required": [
         "type",
@@ -334,7 +334,7 @@
       }
     },
     "Selections": {
-      "description": "What every session has selected (client-message.schema.json#/$defs/Select), on every connection, standby ones included: after the snapshot or resume that answers its hello, and whenever a selection changes or lapses with its session's lease. At most one such message per connection every 100 ms; changes within that time go out together in the next one. Lists every session with a selection or a closed one (closed), the receiving one included, at most one entry per session. Selections are not part of the replicated state, and a client takes them from its primary connection only; a standby connection receives them so a promoted standby has them at once.",
+      "description": "What every session has selected (client-message.schema.json#/$defs/Select), on every connection, standby ones included: after the snapshot or resume that answers its hello, and whenever a selection changes or lapses with its session's lease. At most one such message per connection every 100 ms; changes within that time go out together in the next one. Lists every session with a selection or a closed one (closed), the receiving one included, at most one entry per session. A selection made through any replica of a set reaches the connections of every replica, ordered through the replicated log, whose state keeps each session's latest for its snapshots: a replica that starts, or catches up from a snapshot, lists those made before it; a client takes them from its primary connection only; a standby connection receives them so a promoted standby has them at once.",
       "type": "object",
       "required": [
         "type",

@@ -47,6 +47,10 @@ pub(super) struct Saved {
     pub(super) answers: Vec<(SessionKey, Vec<(String, Answer)>)>,
     pub(super) scenes: Vec<(String, Value)>,
     pub(super) scenes_created: u64,
+    /// [`Mixer::selections`]. Absent before selections were ordered
+    /// through the log.
+    #[serde(default)]
+    pub(super) selections: Vec<(SessionKey, Value)>,
     /// Absent in snapshots taken before consoles were kept.
     #[serde(default)]
     pub(super) consoles: Vec<Registered>,

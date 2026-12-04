@@ -349,6 +349,25 @@ async fn until_lease(app: &App, session: &SessionKey, leased: bool) {
     .expect("the lease entry applied");
 }
 
+/// Publishes what `app` applies, as a server does, once its lone voter
+/// commits: it leads before it counts itself, and a write before that
+/// is refused not applied.
+pub(crate) async fn live(app: &Arc<App>) {
+    let publishing = app.clone();
+    tokio::spawn(async move { publishing.publish().await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !app.info().commitable {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("commitable");
+}
+
+pub(crate) fn present(app: &App, session: &SessionKey) -> bool {
+    (app.sessions.lock().expect("sessions lock poisoned")).contains_key(session)
+}
+
 pub(crate) fn selected(app: &App, session: &SessionKey) -> bool {
     app.selections
         .lock()
@@ -488,6 +507,242 @@ async fn a_select_that_closes_keeps_a_closed_entry_until_the_next() {
     assert_eq!(published(&queue).await, Some(json!([])));
 }
 
+/// What this replica keeps of the selection of `session` once the
+/// revision `revision` is published: the element, and whether closed.
+async fn selection_at(app: &App, session: &SessionKey, revision: u64) -> Option<(String, bool)> {
+    let mut published = app.published.subscribe();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        published.wait_for(|r| *r >= revision),
+    )
+    .await
+    .expect("published within 5 s")
+    .unwrap();
+    let selections = app.selections.lock().expect("selections lock poisoned");
+    selections
+        .get(session)
+        .map(|s| (s.element.clone(), s.closed))
+}
+
+/// A select is ordered into the log, which every replica applies to
+/// its selections, so a screen of the session's principal on any
+/// replica sees it; the clients' delta does not carry it. A select of
+/// an element the shape lacks orders nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_select_is_ordered_into_the_log() {
+    let (app, _dir) = app().await;
+    live(&app).await;
+    let o = owner("s-a");
+    let record = crate::ws::owner_record(&o, "console");
+    let queue = app.hub.subscribe(&owner("s-b"));
+    queue.set_primary(true);
+    let submitted = order_select(&app, &o, &record, Some("ch1"));
+    submitted.expect("ordered").await.expect("applied");
+    let selections = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match queue.pop().await {
+                Popped::Frame(Frame::Delta(d)) => {
+                    assert!(!d.text.as_str().contains("selects"), "{}", d.text.as_str());
+                }
+                Popped::Frame(Frame::Status(_, text)) if text.as_str().contains("selections") => {
+                    let m: Value = serde_json::from_str(text.as_str()).unwrap();
+                    check(&contract().server_message, &m).unwrap();
+                    return m["selections"].clone();
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the select applied");
+    assert_eq!(selections, json!([{ "session": record, "element": "ch1" }]));
+    assert!(order_select(&app, &o, &record, Some("nope")).is_none());
+}
+
+/// [`App::order_select`] of `element` by `o` under a new id.
+fn order_select<'a>(
+    app: &'a App,
+    o: &Owner,
+    record: &Value,
+    element: Option<&str>,
+) -> Option<Submitted<'a>> {
+    let id = uuid().unwrap();
+    let select = Select {
+        id: &id,
+        record,
+        element,
+        closes: None,
+    };
+    app.order_select(o, select)
+}
+
+/// The revision the last of `sent` resolved at, each awaited in turn.
+async fn applied(sent: Vec<Submitted<'_>>) -> u64 {
+    let mut last = 0;
+    for submitted in sent {
+        last = submitted.await.expect("applied").revision;
+    }
+    last
+}
+
+/// A connection's selects and its deselect commit in the order it sent
+/// them, whatever this replica has applied when the next is ordered:
+/// with ch1 applied, a press on ch2 and on ch1 again in quick
+/// succession ends on ch1, and a connection that ends before its select
+/// is applied leaves none. Another connection of the session ending
+/// leaves the selection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connections_selects_end_on_the_last_it_sent() {
+    let (app, _dir) = app().await;
+    live(&app).await;
+    let o = owner("s-a");
+    let s = SessionKey::from(&o);
+    let record = crate::ws::owner_record(&o, "console");
+    let select = |e| order_select(&app, &o, &record, Some(e)).expect("ordered");
+    let r = applied(vec![select("ch1")]).await;
+    assert_eq!(selection_at(&app, &s, r).await, Some(("ch1".into(), false)));
+    let r = applied(vec![select("ch2"), select("ch1")]).await;
+    assert_eq!(selection_at(&app, &s, r).await, Some(("ch1".into(), false)));
+    let other = Owner {
+        connection: "another".into(),
+        ..o.clone()
+    };
+    let r = applied(vec![app.order_deselect(&other).expect("ordered")]).await;
+    assert_eq!(selection_at(&app, &s, r).await, Some(("ch1".into(), false)));
+    // A session with nothing applied yet: its connection ends right
+    // after its select.
+    let c = owner("s-c");
+    let record = crate::ws::owner_record(&c, "ui");
+    let sent = vec![
+        order_select(&app, &c, &record, Some("ch2")).expect("ordered"),
+        app.order_deselect(&c).expect("ordered"),
+    ];
+    let r = applied(sent).await;
+    assert_eq!(selection_at(&app, &SessionKey::from(&c), r).await, None);
+}
+
+/// A select the log did not take, as during a leader change, is sent
+/// again under its id until applied, while it is the latest its
+/// connection sent and the connection is open; never after a newer
+/// select or the connection's end, which would undo them, nor once it
+/// is older than a client resends a command, as an old primary's would
+/// be by the time it lands over the session's select on the new one,
+/// and not after a refusal a resend does not change. Each resend is
+/// awaited, so the state shows at once whether one was applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_select_the_log_did_not_take_is_sent_again_while_it_is_the_latest() {
+    let (app, _dir) = app().await;
+    live(&app).await;
+    let kept = |session: &str| {
+        app.with_state(|sm| sm.product.selections())
+            .iter()
+            .any(|s| s["session"] == session)
+    };
+    let lost = |reason| Err(NotApplied::new(reason, "not taken"));
+    let resend = |session: &'static str, nth: u64, sent: u64, ended: bool, age, reason| {
+        let app = app.clone();
+        async move {
+            let o = owner(session);
+            let record = crate::ws::owner_record(&o, "console");
+            let id = uuid().unwrap();
+            let select = Select {
+                id: &id,
+                record: &record,
+                element: Some("ch1"),
+                closes: None,
+            };
+            let selecting = Mutex::new(Selecting {
+                sent,
+                ordered: true,
+                ended,
+            });
+            let since = Instant::now().checked_sub(age).unwrap();
+            let result = lost(reason);
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                app.resend_select(&o, select, &selecting, nth, since, result),
+            )
+            .await
+            .expect("resent and applied, or given up");
+        }
+    };
+    let new = Duration::ZERO;
+    resend("s-a", 1, 1, false, new, Reason::Unavailable).await;
+    assert!(kept("s-a"), "the latest, its connection open");
+    resend("s-n", 1, 1, false, new, Reason::NotCommitable).await;
+    assert!(kept("s-n"), "refused by a replica without a quorum");
+    resend("s-b", 1, 2, false, new, Reason::Unavailable).await;
+    assert!(!kept("s-b"), "a newer select sent since");
+    resend("s-c", 1, 1, true, new, Reason::Unavailable).await;
+    assert!(!kept("s-c"), "its connection ended");
+    resend("s-d", 1, 1, false, new, Reason::Invalid).await;
+    assert!(!kept("s-d"), "a refusal a resend does not change");
+    let old = SELECT_RESEND_FOR - SELECT_RESEND / 2;
+    resend("s-e", 1, 1, false, old, Reason::NotCommitable).await;
+    assert!(!kept("s-e"), "sent too long ago");
+}
+
+/// A replica that starts or installs a snapshot lists the selections
+/// the state keeps in place of what it had, whose deltas it never
+/// published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replica_lists_the_selections_the_state_keeps() {
+    let (app, _dir) = app().await;
+    live(&app).await;
+    let o = owner("s-a");
+    let s = SessionKey::from(&o);
+    let record = crate::ws::owner_record(&o, "console");
+    let r = applied(vec![
+        order_select(&app, &o, &record, Some("ch2")).expect("ordered"),
+    ])
+    .await;
+    assert_eq!(selection_at(&app, &s, r).await, Some(("ch2".into(), false)));
+    let stale = owner("s-gone");
+    app.select(
+        SessionKey::from(&stale),
+        crate::ws::owner_record(&stale, "ui"),
+        Some("ch1"),
+        None,
+    );
+    app.selections.lock().unwrap().remove(&s);
+    app.restore_selections();
+    let listed: Vec<(SessionKey, String)> = (app.selections.lock().unwrap().iter())
+        .map(|(k, v)| (k.clone(), v.element.clone()))
+        .collect();
+    assert_eq!(listed, [(s, "ch2".to_owned())]);
+}
+
+/// A deselect applied after another connection of the session selected
+/// leaves that selection: a failover's or a reload's select stands
+/// whichever is ordered first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deselect_leaves_a_selection_another_connection_made() {
+    let (app, _dir) = app().await;
+    let o = owner("s-a");
+    let s = SessionKey::from(&o);
+    let entry = |connection: &str, ended: bool| {
+        let mut e = json!({ "principal": o.principal, "session": o.session });
+        if ended {
+            e["connection"] = json!(connection);
+            e["ended"] = json!(true);
+        } else {
+            e["owner"] = json!({ "connection": connection });
+            e["element"] = json!("ch1");
+        }
+        json!({ "selects": [e] }).to_string()
+    };
+    let shown = app.relay(&entry("old", false)).expect("taken out");
+    assert_eq!(shown, "{}");
+    app.relay(&entry("new", false));
+    app.relay(&entry("old", true));
+    assert!(
+        selected(&app, &s),
+        "the newer connection's selection stands"
+    );
+    app.relay(&entry("new", true));
+    assert!(!selected(&app, &s));
+}
+
 /// A control request is ordered into the log after the touch that
 /// made its holder the owner, and handed to the holder's primary
 /// connection once the replica applied it, never ahead of the
@@ -495,9 +750,7 @@ async fn a_select_that_closes_keeps_a_closed_entry_until_the_next() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_control_request_reaches_the_holder_after_the_owning_delta() {
     let (app, _dir) = app().await;
-    let app = app.clone();
-    let publishing = app.clone();
-    tokio::spawn(async move { publishing.publish().await });
+    live(&app).await;
     let holder = owner("s-a");
     let path = "/channels/ch1/fader";
     let id = uuid().unwrap();
@@ -509,15 +762,6 @@ async fn a_control_request_reaches_the_holder_after_the_owning_delta() {
         path: path.into(),
         value: None,
     });
-    // The lone voter leads before it counts itself: a write before that
-    // is refused not applied.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !app.info().commitable {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("commitable");
     let queue = app.hub.subscribe(&holder);
     queue.set_primary(true);
     let Begin::New(pending) = app.commands.begin(&holder, &id) else {
@@ -560,9 +804,7 @@ async fn a_control_request_reaches_the_holder_after_the_owning_delta() {
         }],
     })
     .to_string();
-    let shown = app
-        .deliver_requests(&stale)
-        .expect("the requests are taken out");
+    let shown = app.relay(&stale).expect("the requests are taken out");
     assert!(!shown.contains("requests"), "{shown}");
     let drained = tokio::time::timeout(Duration::from_millis(300), async {
         loop {

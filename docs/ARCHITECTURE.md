@@ -99,9 +99,14 @@ state, its `/api/v1` router (`src/api.rs`), its UI router
 
 `src/app.rs` holds what REST and the WebSocket share: the replica, the
 commands in flight and the fan-out of deltas, presence and selections
-to every connection. The WebSocket runs over samplez-service's client
-loop, which keeps heartbeats, the read-index hold and the promote
-floor. Every message a client sends is checked against the contract's
+to every connection. Control requests and selections are ordered into
+the replicated log as commands are, though neither is part of the
+state the clients see, so each replica hands them to its own
+connections whichever replica they came in on; the state keeps each
+session's latest selection for its snapshots, from which a replica that
+starts lists them. Presence is each replica's own. The
+WebSocket runs over samplez-service's client loop, which keeps
+heartbeats, the read-index hold and the promote floor. Every message a client sends is checked against the contract's
 JSON Schemas (`src/contract.rs`), which the console and the tests read
 too.
 

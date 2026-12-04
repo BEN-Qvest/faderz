@@ -60,7 +60,7 @@ pub fn crossfade_lead(rate: u64) -> u64 {
 /// ([`Product::DERIVATION_VERSION`], in samplez's compatibility key): a
 /// change to any of them takes another version, so replicas deriving
 /// differently never run side by side.
-pub const DERIVATION_VERSION: u32 = 13;
+pub const DERIVATION_VERSION: u32 = 14;
 #[derive(Default)]
 pub struct Mixer {
     /// `None` only in a [`Default`] state before a snapshot is loaded.
@@ -102,6 +102,11 @@ pub struct Mixer {
     /// The ports whose `/active` the command being applied changed, for
     /// [`Mixer::stamp`]; empty between commands.
     touched: Vec<PortRef>,
+    /// Each session's latest select as the log carried it, until a
+    /// deselect of the connection that made it or the end of its lease:
+    /// kept so a snapshot carries them, from which a replica that starts
+    /// or installs one lists them ([`crate::app::App::publish`]).
+    selections: BTreeMap<SessionKey, Value>,
 }
 
 impl Mixer {
@@ -206,6 +211,12 @@ impl Mixer {
         self.scenes.contains_key(scene)
     }
 
+    /// Each session's latest select, as [`Mixer::selections`] keeps it:
+    /// the entry a delta's `selects` carries.
+    pub fn selections(&self) -> Vec<Value> {
+        self.selections.values().cloned().collect()
+    }
+
     /// The model `Scene` record of `scene`.
     pub fn scene(&self, scene: &str) -> Option<&Value> {
         self.state["scenes"]
@@ -275,6 +286,18 @@ impl Product for Mixer {
             Command::ControlRequest { path, from, at, .. } => {
                 m.control_request(&session, path, from, *at)
             }
+            Command::Select {
+                owner,
+                element,
+                closes,
+                ..
+            } => m.select(
+                &session,
+                json!({ "owner": owner, "element": element, "closes": closes }),
+            ),
+            Command::Deselect { connection, .. } => {
+                m.select(&session, json!({ "connection": connection, "ended": true }))
+            }
         });
         self.stamp(command.id(), ctx.at_index);
         effect
@@ -332,6 +355,7 @@ impl Product for Mixer {
     /// consoles.
     fn expire(&mut self, session: &SessionKey) -> Effect<Edits> {
         self.touched.clear();
+        self.selections.remove(session);
         let effect = self.fading(Timing::Cut, |m| m.end_lease(session));
         self.stamp("", None);
         effect
@@ -340,6 +364,7 @@ impl Product for Mixer {
     fn forget(&mut self, session: &SessionKey) {
         self.seqs.remove(session);
         self.answers.remove(session);
+        self.selections.remove(session);
     }
 
     /// The delta without its `type`, `replica` and `revision`, which the
@@ -352,8 +377,10 @@ impl Product for Mixer {
         let mut owners: Vec<&(String, Value)> = Vec::new();
         let mut origins = Vec::new();
         let mut requests: Vec<&Value> = Vec::new();
+        let mut selects: Vec<&Value> = Vec::new();
         for c in changes {
             requests.extend(&c.change.requests);
+            selects.extend(&c.change.selects);
             for v in &c.change.values {
                 values.retain(|(p, _)| *p != v.0);
                 values.push(v);
@@ -383,6 +410,9 @@ impl Product for Mixer {
         }
         if !requests.is_empty() {
             delta.insert("requests".into(), json!(requests));
+        }
+        if !selects.is_empty() {
+            delta.insert("selects".into(), json!(selects));
         }
         Value::Object(delta).to_string()
     }
@@ -424,6 +454,9 @@ impl Product for Mixer {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             scenes_created: self.scenes_created,
+            selections: (self.selections.iter())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             consoles: self.consoles.clone(),
             ports: self.ports.clone(),
             fading: (self.fading.iter())
@@ -468,6 +501,7 @@ impl Product for Mixer {
             .collect();
         self.scenes = saved.scenes.iter().cloned().collect();
         self.scenes_created = saved.scenes_created;
+        self.selections = saved.selections.iter().cloned().collect();
         self.fading = (saved.fading.iter())
             .map(|row| {
                 (row.iter())

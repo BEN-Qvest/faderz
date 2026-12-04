@@ -326,7 +326,9 @@ async fn refusals_carry_their_code_and_command() {
 }
 
 /// select and request are not commands: nothing answers them and they
-/// change nothing; in particular neither is taken for a release.
+/// change nothing; in particular neither is taken for a release. A
+/// select is ordered into the log, so its delta, which changes nothing,
+/// may come ahead of the answer to a later command.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn select_and_request_are_not_answered_and_change_nothing() {
     let dir = data_dir();
@@ -339,13 +341,22 @@ async fn select_and_request_are_not_answered_and_change_nothing() {
     a.send(json!({ "type": "request", "path": "/channels/ch1/fader" }))
         .await;
     a.send(json!({ "type": "select", "element": null })).await;
-    // The next message is the answer to this set: nothing answered the
-    // three before it, and the touch still holds.
+    // Up to the answer to this set, nothing but the selects' deltas,
+    // which change nothing: nothing answered the three before it, and
+    // the touch still holds.
     let id = a
         .command("set", "/channels/ch1/fader", Some(json!(-7)))
         .await;
-    let next = a.next().await;
-    assert_eq!(next["type"], "delta", "{next}");
+    let next = loop {
+        let next = a.next().await;
+        assert_eq!(next["type"], "delta", "{next}");
+        if next.get("origins").is_some() {
+            break next;
+        }
+        for member in ["changes", "owners"] {
+            assert!(next.get(member).is_none(), "{next}");
+        }
+    };
     assert!(next["origins"][0]["commandId"] == id, "{next}");
     assert!(
         next.get("owners").is_none(),
@@ -1028,8 +1039,9 @@ const SESSION_C: &str = "session-c-0123456789abcdef";
 
 /// A selection reaches every connection, the selecting one's included; one
 /// of an element the shape lacks changes nothing; a connection opened later
-/// gets the selections after its snapshot, and a selection goes with its
-/// session's last connection.
+/// gets the selections after its snapshot, and a selection goes with the
+/// connection that made it, though another connection of its session
+/// stays open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn selections_reach_every_connection() {
     let dir = data_dir();
@@ -1073,11 +1085,12 @@ async fn selections_reach_every_connection() {
     assert_eq!(seen["selections"][0]["closed"], true, "{seen}");
     a.send(json!({ "type": "select", "element": "ch1", "closes": "ch2" }))
         .await;
-    assert_eq!(a.next().await["code"], 400);
+    assert_eq!(a.next_of("error").await["code"], 400);
     a.send(json!({ "type": "select", "element": null })).await;
     assert_eq!(b.next_of("selections").await["selections"], json!([]));
-    // A selection goes with the last connection of its session, at once
-    // rather than with the lease a second or more later.
+    // A selection goes with the connection that made it: a's standby
+    // stays open and keeps the session's lease, so the selection does
+    // not lapse with it.
     let mut a2 = Client::connect(&server, SESSION_A).await;
     a2.hello_as("standby").await;
     let a2 = keep_open(a2);
@@ -1087,19 +1100,8 @@ async fn selections_reach_every_connection() {
         "ch1"
     );
     drop(a);
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let mut d = Client::connect(&server, "session-d-0123456789abcdef").await;
-    d.hello().await;
-    assert_eq!(
-        d.next_of("selections").await["selections"][0]["element"],
-        "ch1",
-        "a's standby connection is still open"
-    );
+    assert_eq!(b.next_of("selections").await["selections"], json!([]));
     a2.abort();
-    let gone = tokio::time::timeout(Duration::from_millis(900), b.next_of("selections"))
-        .await
-        .expect("gone with the last connection");
-    assert_eq!(gone["selections"], json!([]));
     server.stop().await;
 }
 
