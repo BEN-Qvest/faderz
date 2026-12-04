@@ -230,12 +230,13 @@ async fn alone(ws: &mut Ws, own: String, other: String) {
     }
 }
 
-/// Presence and selections are not replicated: each replica lists the
-/// sessions connected to it alone, and a selection made on one reaches
-/// that replica's connections and no other replica's. A client takes
-/// both from its primary connection (server-message.schema.json).
+/// Presence is not replicated: each replica lists the sessions
+/// connected to it alone. A selection made on one replica reaches the
+/// connections of every replica, so a screen sees a surface's SELECT
+/// whichever replica each is connected to, and goes on every replica
+/// with the connection that made it (server-message.schema.json).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn presence_and_selections_stay_on_their_replica() {
+async fn presence_stays_on_its_replica_and_selections_reach_every_one() {
     let at = scratch("presence");
     let servers = start_set(&at.0, Arc::default()).await;
     formed(&servers).await;
@@ -250,12 +251,10 @@ async fn presence_and_selections_stay_on_their_replica() {
     tokio::time::timeout(wait, alone(&mut b, handle(sb), handle(sa)))
         .await
         .expect("replica 1's presence within 10 s");
-    // A second client of replica 0 sees a's selection; b, on replica 1,
-    // never does.
+    // With b connected to replica 1 all along, replica 0's presence after
+    // a second client joins lists a and that one and still not b.
     let sc = "session-c-0123456789abcdef";
     let mut a2 = client(&servers[0], sc).await;
-    // With b connected to replica 1 all along, replica 0's presence after
-    // a2 joins lists a and a2 and still not b.
     let both = tokio::time::timeout(wait, async {
         loop {
             let m = next_of(&mut a, "presence").await;
@@ -270,34 +269,50 @@ async fn presence_and_selections_stay_on_their_replica() {
     .await
     .expect("replica 0's presence with a2 within 10 s");
     assert_eq!(both.1, [handle(sa), handle(sc)], "{}", both.0);
+    // a's selection on replica 0 reaches a2 there and b on replica 1. A
+    // leader change while it is ordered loses it: sent again.
     let select = json!({ "type": "select", "element": "ch1" });
-    a.send(Message::text(select.to_string())).await.unwrap();
-    let seen = tokio::time::timeout(wait, async {
+    let selected = |m: &Value| m["selections"].as_array().is_some_and(|l| !l.is_empty());
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        a.send(Message::text(select.to_string())).await.unwrap();
+        let on_a2 = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let m = next_of(&mut a2, "selections").await;
+                if selected(&m) {
+                    return m;
+                }
+            }
+        });
+        if let Ok(m) = on_a2.await {
+            seen.push(m);
+            break;
+        }
+    }
+    assert!(
+        !seen.is_empty(),
+        "a's selection reached no client of replica 0"
+    );
+    let on_b = tokio::time::timeout(wait, async {
         loop {
-            let m = next_of(&mut a2, "selections").await;
-            if m["selections"].as_array().is_some_and(|l| !l.is_empty()) {
+            let m = next_of(&mut b, "selections").await;
+            if selected(&m) {
                 return m;
             }
         }
+    });
+    seen.push(on_b.await.expect("a's selection on replica 1 within 10 s"));
+    for m in seen {
+        assert_eq!(m["selections"][0]["element"], "ch1", "{m}");
+        assert_eq!(m["selections"][0]["session"]["handle"], handle(sa), "{m}");
+    }
+    // It goes from replica 1 too once a leaves.
+    drop(a);
+    tokio::time::timeout(wait, async {
+        while next_of(&mut b, "selections").await["selections"] != json!([]) {}
     })
     .await
-    .expect("a's selection on replica 0 within 10 s");
-    assert_eq!(seen["selections"][0]["element"], "ch1", "{seen}");
-    assert_eq!(
-        seen["selections"][0]["session"]["handle"],
-        handle(sa),
-        "{seen}"
-    );
-    let mut on_b = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            on_b.push(next_of(&mut b, "selections").await);
-        }
-    })
-    .await;
-    for m in &on_b {
-        assert_eq!(m["selections"], json!([]), "replica 1 sent {m}");
-    }
+    .expect("a's selection gone from replica 1 within 10 s");
     for server in servers {
         server.stop().await;
     }

@@ -40,6 +40,9 @@ struct Hello {
     standby_credits: u64,
     /// When the `console` messages of the last second were taken.
     consoles: VecDeque<Instant>,
+    /// Whether the connection ordered a select, so its end orders a
+    /// deselect.
+    selected: bool,
 }
 
 /// Serves one WebSocket client until it closes or fails.
@@ -47,6 +50,11 @@ pub async fn serve(app: Arc<App>, socket: WebSocket, connect: Connect) {
     let queue = app.hub.subscribe(&connect.owner);
     let _connected = app.connected(SessionKey::from(&connect.owner));
     let hello = Arc::new(Mutex::new(Hello::default()));
+    let _deselect = Deselect {
+        app: app.clone(),
+        from: connect.owner.clone(),
+        hello: hello.clone(),
+    };
     let encoder = Encoder {
         app: app.clone(),
         owner: connect.owner.clone(),
@@ -62,6 +70,31 @@ pub async fn serve(app: Arc<App>, socket: WebSocket, connect: Connect) {
     )
     .await;
     tracing::debug!(connection = %connect.owner.connection, ?ended, "connection ended");
+}
+
+/// Orders the drop of the selection its connection made once dropped
+/// ([`App::order_deselect`]), as it also is by a panic or a cancelled
+/// serve; nothing when the connection ordered no select.
+struct Deselect {
+    app: Arc<App>,
+    from: Owner,
+    hello: Arc<Mutex<Hello>>,
+}
+
+impl Drop for Deselect {
+    fn drop(&mut self) {
+        if !self.hello.lock().expect("hello lock poisoned").selected {
+            return;
+        }
+        let (app, from) = (self.app.clone(), self.from.clone());
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Some(submitted) = app.order_deselect(&from) {
+                    let _ = submitted.await;
+                }
+            });
+        }
+    }
 }
 
 struct Encoder {
@@ -277,14 +310,19 @@ fn on_message<'a>(
             Reply::Promote(position(&msg))
         }
         "select" => {
-            let owner = owner_record(&connect.owner, &client_kind);
-            app.select(
-                SessionKey::from(&connect.owner),
-                owner,
-                msg["element"].as_str(),
-                msg["closes"].as_str(),
-            );
-            Reply::Now(None)
+            let record = owner_record(&connect.owner, &client_kind);
+            let (element, closes) = (msg["element"].as_str(), msg["closes"].as_str());
+            let submitted = app.order_select(&connect.owner, record, element, closes);
+            hello.lock().expect("hello lock poisoned").selected |= submitted.is_some();
+            match submitted {
+                // Not answered: waited for only so that the replies to
+                // the commands after it keep their order.
+                Some(submitted) => Reply::Command(Box::pin(async move {
+                    let _ = submitted.await;
+                    None
+                })),
+                None => Reply::Now(None),
+            }
         }
         // A viewer can use no control, so it may ask for none: refused
         // before anything reaches the log or the control's owner.
@@ -540,11 +578,11 @@ fn grant(queue: &ClientQueue, n: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::{app, owner, selected};
+    use crate::app::tests::{app, live, owner, present, selected};
     use axum::Router;
     use axum::extract::ws::WebSocketUpgrade;
     use axum::routing::get;
-    use futures_util::{SinkExt, StreamExt};
+    use futures_util::SinkExt;
     use samplez_service::ws::Sessions;
     use samplez_service::{Identity, Role};
     use std::time::Duration;
@@ -552,11 +590,12 @@ mod tests {
     use tokio::task::JoinHandle;
     use tokio_tungstenite::tungstenite::Message as Sent;
 
-    /// A serve cancelled mid-connection still counts its connection
-    /// closed, so the session's selection goes with its last connection.
+    /// The selection a connection made goes with it, on every replica,
+    /// when the connection closes and when its serve is cancelled.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_cancelled_serve_counts_its_connection_closed() {
+    async fn a_selection_goes_with_the_connection_that_made_it() {
         let (app, _dir) = app().await;
+        live(&app).await;
         let session = "session-a-0123456789abcdef";
         let sessions = Arc::new(Sessions::new("r1").unwrap());
         let (served, mut serving) = mpsc::unbounded_channel::<JoinHandle<()>>();
@@ -590,31 +629,43 @@ mod tests {
         let key = SessionKey::from(&owner(session));
         let hello = json!({ "type": "hello", "session": session, "kind": "ui", "mode": "primary" });
 
-        // Served once it answers: counted by then.
+        let select = json!({ "type": "select", "element": "ch1" });
+        let until = |selected_now: bool| {
+            let (app, key) = (app.clone(), key.clone());
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while selected(&app, &key) != selected_now {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("the selection ordered and applied");
+            }
+        };
+
         let (mut first, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
         let serve_first = serving.recv().await.unwrap();
         first.send(Sent::text(hello.to_string())).await.unwrap();
-        first.next().await.unwrap().unwrap();
+        first.send(Sent::text(select.to_string())).await.unwrap();
+        until(true).await;
         serve_first.abort();
         assert!(serve_first.await.unwrap_err().is_cancelled());
+        until(false).await;
 
         let (mut second, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
         let serve_second = serving.recv().await.unwrap();
         second.send(Sent::text(hello.to_string())).await.unwrap();
-        let select = json!({ "type": "select", "element": "ch1" });
         second.send(Sent::text(select.to_string())).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !selected(&app, &key) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("selected");
+        until(true).await;
         drop(second);
         tokio::time::timeout(Duration::from_secs(5), serve_second)
             .await
             .expect("the second connection ends")
             .unwrap();
-        assert!(!selected(&app, &key), "gone with the last connection");
+        until(false).await;
+        assert!(
+            !present(&app, &key),
+            "both counted closed, the cancelled one too"
+        );
     }
 }

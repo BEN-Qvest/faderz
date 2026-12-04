@@ -136,6 +136,11 @@ the depth changes a mask crossfade reads, which faderz's state and
 derivation do not touch. Its roll is a hand-over. samplez v0.28.2 changes
 none of the three, so the release that takes it rolls replica by replica.
 
+The release that orders selections through the log runs at
+`DERIVATION_VERSION` 14 (from 13): the log carries `select` and
+`deselect` commands, which a replica at 13 cannot apply. Its roll is a
+hand-over.
+
 ## Build and test
 
 `.github/workflows/ci.yml` holds the exact commands; run them as CI does.

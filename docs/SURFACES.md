@@ -295,9 +295,9 @@ the panel. Following a screen publishes nothing, so one screen never
 moves another through the surface. With `auth.mode` none or token every
 session is `anonymous`, so everyone's screens count as the bridge's
 user: there a screen follows SELECT only while its FOLLOW is on, which
-then covers both the surface's bank and its SELECT. Selections are kept
-per replica and not replicated: a screen and the bridge share them only
-while both are connected to the same replica.
+then covers both the surface's bank and its SELECT. A selection made
+through any replica of a set reaches every replica, so a screen follows
+the bridge whichever replica each is connected to.
 
 An X-Touch's scribble strips have 7 colours, set by one SysEx
 (`F0 00 00 66 14|15 72`, one byte per strip: bit 0 red, bit 1 green,

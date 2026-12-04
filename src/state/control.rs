@@ -335,6 +335,18 @@ impl Mixer {
             ..Edits::default()
         })
     }
+
+    /// Puts a selection `entry` of `session` in the log, which every
+    /// replica keeps for its connections ([`crate::app::App::publish`]):
+    /// the state does not change.
+    pub(super) fn select(&self, session: &SessionKey, mut entry: Value) -> Effect<Edits> {
+        entry["principal"] = json!(session.principal);
+        entry["session"] = json!(session.session);
+        Effect::Changed(Edits {
+            selects: vec![entry],
+            ..Edits::default()
+        })
+    }
 }
 
 /// An IFB interrupt or a duck hold, which goes back to off when

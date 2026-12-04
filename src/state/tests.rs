@@ -3610,6 +3610,56 @@ fn a_control_request_names_the_holder_it_is_for() {
     );
 }
 
+/// A select and a deselect are ordered for every replica to keep,
+/// naming the session they are of, and change no value and no owner;
+/// the selection is not part of the state, so the snapshot stays the
+/// same.
+#[test]
+fn a_select_names_its_session_and_leaves_the_state_alone() {
+    let mut m = mixer();
+    let before = m.text();
+    let owner =
+        json!({ "principal": "anonymous", "handle": "h", "kind": "console", "connection": "c1" });
+    let mut apply = |command: Command| {
+        let Effect::Changed(edits) = m.apply(
+            &origin("a"),
+            &serde_json::to_vec(&command).unwrap(),
+            &Apply::default(),
+        ) else {
+            panic!("ordered: {command:?}");
+        };
+        assert!(edits.values.is_empty() && edits.owners.is_empty() && edits.origin.is_none());
+        edits.selects
+    };
+    let select = Command::Select {
+        id: "s-1".into(),
+        owner: owner.clone(),
+        element: None,
+        closes: Some("ch1".into()),
+    };
+    assert_eq!(
+        apply(select),
+        vec![json!({
+            "principal": "anonymous",
+            "session": "a",
+            "owner": owner,
+            "element": null,
+            "closes": "ch1",
+        })]
+    );
+    let deselect = Command::Deselect {
+        id: "s-2".into(),
+        connection: "c1".into(),
+    };
+    assert_eq!(
+        apply(deselect),
+        vec![
+            json!({ "principal": "anonymous", "session": "a", "connection": "c1", "ended": true })
+        ]
+    );
+    assert_eq!(m.text(), before);
+}
+
 const OWN: &str = "0d7f6b8e-4a2c-4e8f-9b1a-2c3d4e5f6a0f";
 
 /// [`wired`] whose outputs write or merge into [`OWN`].

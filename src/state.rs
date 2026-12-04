@@ -60,7 +60,7 @@ pub fn crossfade_lead(rate: u64) -> u64 {
 /// ([`Product::DERIVATION_VERSION`], in samplez's compatibility key): a
 /// change to any of them takes another version, so replicas deriving
 /// differently never run side by side.
-pub const DERIVATION_VERSION: u32 = 13;
+pub const DERIVATION_VERSION: u32 = 14;
 #[derive(Default)]
 pub struct Mixer {
     /// `None` only in a [`Default`] state before a snapshot is loaded.
@@ -275,6 +275,18 @@ impl Product for Mixer {
             Command::ControlRequest { path, from, at, .. } => {
                 m.control_request(&session, path, from, *at)
             }
+            Command::Select {
+                owner,
+                element,
+                closes,
+                ..
+            } => m.select(
+                &session,
+                json!({ "owner": owner, "element": element, "closes": closes }),
+            ),
+            Command::Deselect { connection, .. } => {
+                m.select(&session, json!({ "connection": connection, "ended": true }))
+            }
         });
         self.stamp(command.id(), ctx.at_index);
         effect
@@ -352,8 +364,10 @@ impl Product for Mixer {
         let mut owners: Vec<&(String, Value)> = Vec::new();
         let mut origins = Vec::new();
         let mut requests: Vec<&Value> = Vec::new();
+        let mut selects: Vec<&Value> = Vec::new();
         for c in changes {
             requests.extend(&c.change.requests);
+            selects.extend(&c.change.selects);
             for v in &c.change.values {
                 values.retain(|(p, _)| *p != v.0);
                 values.push(v);
@@ -383,6 +397,9 @@ impl Product for Mixer {
         }
         if !requests.is_empty() {
             delta.insert("requests".into(), json!(requests));
+        }
+        if !selects.is_empty() {
+            delta.insert("selects".into(), json!(selects));
         }
         Value::Object(delta).to_string()
     }

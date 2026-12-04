@@ -119,6 +119,21 @@ pub enum Command {
         /// that applies it much later does not hand it to the holder.
         at: u64,
     },
+    /// A WebSocket `select`: what the session selected, or closed, kept
+    /// by every replica ([`crate::app::App::publish`]) and not in the
+    /// state. `owner` is the owner record of the connection that sent it.
+    Select {
+        id: String,
+        owner: Value,
+        element: Option<String>,
+        closes: Option<String>,
+    },
+    /// The connection `connection` closed: every replica drops its
+    /// session's selection if that connection made it.
+    Deselect {
+        id: String,
+        connection: String,
+    },
 }
 
 /// A recall's crossfade: every gain the recall changes ramps linearly
@@ -162,7 +177,9 @@ impl Command {
             | Command::Unschedule { id, .. }
             | Command::Fire { id, .. }
             | Command::ResetLoudness { id, .. }
-            | Command::ControlRequest { id, .. } => id,
+            | Command::ControlRequest { id, .. }
+            | Command::Select { id, .. }
+            | Command::Deselect { id, .. } => id,
         }
     }
 }
@@ -232,4 +249,7 @@ pub struct Edits {
     /// whichever replica it is on; the server takes them out of the
     /// delta before the clients see it.
     pub(super) requests: Vec<Value>,
+    /// Selections every replica keeps for its connections, the session
+    /// they are of named; taken out of the delta as `requests` are.
+    pub(super) selects: Vec<Value>,
 }

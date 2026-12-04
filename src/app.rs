@@ -7,13 +7,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use futures_util::future::BoxFuture;
 use samplez_replica::Replica;
 use samplez_replica::entry::{NodeId, SessionKey};
 use samplez_replica::membership;
 use samplez_replica::state_machine::StateMachine;
 use samplez_service::config::AuthMode;
 use samplez_service::metrics::{Counter, Metrics};
-use samplez_service::replica::{Ack, Begin, Commands, ReplicaInfo, Resolution};
+use samplez_service::replica::{Ack, Begin, Commands, NotApplied, ReplicaInfo, Resolution};
 use samplez_service::ws::{Delta, Frame, Hub, Slot, To};
 use samplez_service::{Identity, Owner, Position, ReplicatedState};
 use serde_json::{Value, json};
@@ -98,6 +99,10 @@ pub struct App {
     /// took them, as the `counters` message's `afv_late_total`.
     pub afv_late: Counter,
 }
+
+/// A command [`App::order_select`], [`App::order_deselect`] or
+/// [`App::request`] submitted: resolves once applied.
+pub type Submitted<'a> = BoxFuture<'a, Result<Ack, NotApplied>>;
 
 /// A connection counted by [`App::connected`]; dropping it counts it
 /// closed.
@@ -578,7 +583,7 @@ impl App {
                             for d in deltas {
                                 last = d.revision;
                                 let body = self
-                                    .deliver_requests(&d.text)
+                                    .relay(&d.text)
                                     .unwrap_or_else(|| d.text.to_string());
                                 let text = self.delta_message(d.revision, &body);
                                 self.hub.publish(Frame::Delta(Delta { text: text.into(), ..d }));
@@ -626,8 +631,71 @@ impl App {
             .to_string()
     }
 
-    /// Sets or clears the selection of `session`, `owner` its owner
-    /// record, and tells every connection when that changed it. Without
+    /// Orders a select of the connection `from`, `record` its owner record,
+    /// into the log, which every replica applies to its selections
+    /// ([`App::publish`]), whichever replica the session's other
+    /// connections and the screens of its principal are on. Submitted
+    /// now, so a connection's selects commit in the order sent; the
+    /// future resolves once it is applied. Nothing for an element the
+    /// shape lacks. A select that changes nothing is still ordered: what
+    /// this replica has applied may not be the last one ordered.
+    pub fn order_select(
+        &self,
+        from: &Owner,
+        record: Value,
+        element: Option<&str>,
+        closes: Option<&str>,
+    ) -> Option<Submitted<'_>> {
+        if !self.known(element.or(closes)) {
+            return None;
+        }
+        self.order(from, |id| Command::Select {
+            id,
+            owner: record,
+            element: element.map(str::to_owned),
+            closes: closes.map(str::to_owned),
+        })
+    }
+
+    /// Orders the drop of the selection the connection `from` made, now
+    /// that it closed, on every replica: each drops it only while that
+    /// connection made the selection it keeps, so a failover's or a
+    /// reload's select of the same session stands. Submitted as
+    /// [`App::order_select`] is, so after every select the connection
+    /// ordered.
+    pub fn order_deselect(&self, from: &Owner) -> Option<Submitted<'_>> {
+        let connection = from.connection.clone();
+        self.order(from, |id| Command::Deselect { id, connection })
+    }
+
+    /// Submits the command `command` makes of a new id as `from`'s, now;
+    /// the future resolves once it is applied.
+    fn order(
+        &self,
+        from: &Owner,
+        command: impl FnOnce(String) -> Command,
+    ) -> Option<Submitted<'_>> {
+        let id = uuid().ok()?;
+        let Begin::New(pending) = self.commands.begin(from, &id) else {
+            return None;
+        };
+        let body = serde_json::to_vec(&command(id)).expect("a command serializes");
+        Some(pending.submit(body.into()))
+    }
+
+    /// Whether the shape has a strip or master for `element`; none is.
+    fn known(&self, element: Option<&str>) -> bool {
+        element.is_none_or(|e| {
+            self.with_state(|sm| {
+                let shape = sm.product.shape();
+                shape.is_channel(e) || shape.is_output_bus(e)
+            })
+        })
+    }
+
+    /// Sets or clears this replica's selection of `session`, `owner` its
+    /// owner record, as a select ordered by [`App::order_select`] says,
+    /// and tells every connection when that changed it. Without
     /// an element, `closes` names the element the session let go of by
     /// closing it, kept as a closed entry, so a screen can tell that
     /// from a selection merely dropped. An element the shape has no
@@ -639,13 +707,7 @@ impl App {
         element: Option<&str>,
         closes: Option<&str>,
     ) {
-        let known = element.or(closes).is_none_or(|e| {
-            self.with_state(|sm| {
-                let shape = sm.product.shape();
-                shape.is_channel(e) || shape.is_output_bus(e)
-            })
-        });
-        if !known {
+        if !self.known(element.or(closes)) {
             return;
         }
         let leased = self.with_state(|sm| sm.leases.contains_key(&session));
@@ -657,9 +719,9 @@ impl App {
             };
             match entry {
                 Some((e, closed))
-                    if selections
-                        .get(&session)
-                        .is_none_or(|s| s.element != e || s.closed != closed) =>
+                    if selections.get(&session).is_none_or(|s| {
+                        s.element != e || s.closed != closed || s.owner != owner
+                    }) =>
                 {
                     let selection = Selection {
                         owner,
@@ -700,7 +762,8 @@ impl App {
     }
 
     /// Counts a connection of `session` closed, and drops the session's
-    /// selection and presence with its last one.
+    /// presence with its last one. Its selection goes with the connection
+    /// that made it ([`App::order_deselect`]) or with its lease.
     fn disconnected(&self, session: &SessionKey) {
         let gone = {
             let mut sessions = self.sessions.lock().expect("sessions lock poisoned");
@@ -712,11 +775,8 @@ impl App {
                 None
             }
         };
-        if let Some(gone) = gone {
-            self.select(session.clone(), Value::Null, None, None);
-            if gone.record.is_some() {
-                self.publish_presence();
-            }
+        if gone.is_some_and(|gone| gone.record.is_some()) {
+            self.publish_presence();
         }
     }
 
@@ -836,57 +896,92 @@ impl App {
                 return;
             }
         }
-        let Ok(id) = uuid() else { return };
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
-        let command = Command::ControlRequest {
-            id: id.clone(),
+        let submitted = self.order(&from, |id| Command::ControlRequest {
+            id,
             path,
             from: asker,
             at,
-        };
-        if let Begin::New(pending) = self.commands.begin(&from, &id) {
-            let body = serde_json::to_vec(&command).expect("a command serializes");
-            let _ = pending.submit(body.into()).await;
+        });
+        if let Some(submitted) = submitted {
+            let _ = submitted.await;
         }
     }
 
     /// Hands the control requests a delta carries to the primary
-    /// connections of their holders on this replica, and returns the
-    /// delta the clients see, without them.
-    fn deliver_requests(&self, text: &str) -> Option<String> {
-        if !text.contains(r#""requests""#) {
+    /// connections of their holders on this replica, takes its selects
+    /// into this replica's selections, and returns the delta the clients
+    /// see, without either. The check for them is a substring test, so
+    /// the ordinary deltas are not parsed.
+    fn relay(&self, text: &str) -> Option<String> {
+        if !text.contains(r#""requests""#) && !text.contains(r#""selects""#) {
             return None;
         }
         let mut delta: Value = serde_json::from_str(text).ok()?;
-        let requests = delta.as_object_mut()?.remove("requests")?;
+        let members = delta.as_object_mut()?;
+        let (requests, selects) = (members.remove("requests"), members.remove("selects"));
+        for r in requests.iter().filter_map(Value::as_array).flatten() {
+            self.deliver_request(r);
+        }
+        for s in selects.iter().filter_map(Value::as_array).flatten() {
+            self.take_select(s);
+        }
+        Some(delta.to_string())
+    }
+
+    /// Hands the control request `r` to the primary connections of its
+    /// holder on this replica.
+    fn deliver_request(&self, r: &Value) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
-        for r in requests.as_array().into_iter().flatten() {
-            // One a lagging replica applies late is not handed on: the
-            // holder is asked for a control it may have let go long since.
-            let asked = r["at"].as_u64().unwrap_or(0);
-            if now.saturating_sub(asked) > u64::try_from(REQUEST_LATE.as_millis()).unwrap_or(0) {
-                continue;
-            }
-            let (Some(principal), Some(session)) =
-                (r["to"]["principal"].as_str(), r["to"]["session"].as_str())
-            else {
-                continue;
-            };
-            let message = json!({
-                "type": "controlRequest",
-                "replica": self.replica_ref(),
-                "path": r["path"],
-                "from": r["from"],
-            })
-            .to_string();
-            let to = To::Primary { principal, session };
-            self.hub.send(to, Frame::Text(message.into()));
+        // One a lagging replica applies late is not handed on: the
+        // holder is asked for a control it may have let go long since.
+        let asked = r["at"].as_u64().unwrap_or(0);
+        if now.saturating_sub(asked) > u64::try_from(REQUEST_LATE.as_millis()).unwrap_or(0) {
+            return;
         }
-        Some(delta.to_string())
+        let (Some(principal), Some(session)) =
+            (r["to"]["principal"].as_str(), r["to"]["session"].as_str())
+        else {
+            return;
+        };
+        let message = json!({
+            "type": "controlRequest",
+            "replica": self.replica_ref(),
+            "path": r["path"],
+            "from": r["from"],
+        })
+        .to_string();
+        let to = To::Primary { principal, session };
+        self.hub.send(to, Frame::Text(message.into()));
+    }
+
+    /// Takes the select or deselect `s` ([`Command::Select`],
+    /// [`Command::Deselect`]) into this replica's selections.
+    fn take_select(&self, s: &Value) {
+        let (Some(principal), Some(session)) = (s["principal"].as_str(), s["session"].as_str())
+        else {
+            return;
+        };
+        let session = SessionKey::from_parts(principal, session);
+        if s["ended"] != true {
+            let (element, closes) = (s["element"].as_str(), s["closes"].as_str());
+            self.select(session, s["owner"].clone(), element, closes);
+            return;
+        }
+        let dropped = {
+            let mut selections = self.selections.lock().expect("selections lock poisoned");
+            let made = (selections.get(&session))
+                .is_some_and(|x| x.owner["connection"] == s["connection"]);
+            made && selections.remove(&session).is_some()
+        };
+        if dropped {
+            self.hub
+                .publish(Frame::Status(SELECTIONS, self.selections_message().into()));
+        }
     }
 }
 
