@@ -1259,18 +1259,25 @@ fn a_frame_stands_while_its_primary_is_silent() {
     let mut s = Surface::new(units(1), None);
     peak(&mut e, -0.5, 0);
     assert_eq!(meter_of(&s.render(&e, 0), 0), vec![14, 14]);
-    assert!(meter_of(&s.render(&e, 700), 0).is_empty(), "held");
+    assert_eq!(
+        meter_of(&s.render(&e, 700), 0),
+        vec![14],
+        "held, sent again"
+    );
     alive(&mut e, 701);
     assert_eq!(meter_of(&s.render(&e, 701), 0), vec![15, 0]);
     // A word from the primary before the frame is overdue proves nothing.
     peak(&mut e, -0.5, 800);
     s.render(&e, 800);
     alive(&mut e, 810);
-    assert!(meter_of(&s.render(&e, 950), 0).is_empty(), "held");
+    assert_eq!(meter_of(&s.render(&e, 950), 0), vec![14], "held");
     // Without a word from the primary, it stands for the hold at most.
     peak(&mut e, -0.5, 1000);
     s.render(&e, 1000);
-    assert!(meter_of(&s.render(&e, 1000 + crate::engine::METER_HOLD_MS - 1), 0).is_empty());
+    assert_eq!(
+        meter_of(&s.render(&e, 1000 + crate::engine::METER_HOLD_MS - 1), 0),
+        vec![14]
+    );
     assert_eq!(
         meter_of(&s.render(&e, 1000 + crate::engine::METER_HOLD_MS), 0),
         vec![15, 0]
@@ -1686,7 +1693,7 @@ fn a_promote_and_a_reconnect_send_the_surface_nothing() {
                     Action::Close { .. } => {}
                 }
             }
-            out.extend(s.render(e, now));
+            out.extend(s.render(e, now).into_iter().map(|(_, m)| (now, m)));
         }
         connects
     };
@@ -1741,6 +1748,19 @@ fn a_promote_and_a_reconnect_send_the_surface_nothing() {
         .filter(|m| !levels.contains(m))
         .collect();
     assert!(other.is_empty(), "sent to the surface: {other:02x?}");
+    // An X-Touch lets meters and CLIP fall by themselves: strip 1's held
+    // level and CLIP go out again every meter period, across both gaps.
+    let clipping = mcu::meter(0, 14);
+    let times: Vec<u64> = (out.iter())
+        .filter(|(_, m)| *m == clipping)
+        .map(|(t, _)| *t)
+        .collect();
+    let longest = times.windows(2).map(|w| w[1] - w[0]).max();
+    assert!(
+        longest <= Some(METER_PERIOD_MS + 10),
+        "strip 1 at {times:?}"
+    );
+    assert!(times.last() > Some(&3400));
     assert!(commands.iter().any(|m| m["type"] == "promote"));
     let ownership: Vec<&Value> = (commands.iter())
         .filter(|m| matches!(m["type"].as_str(), Some("touch" | "release" | "select")))

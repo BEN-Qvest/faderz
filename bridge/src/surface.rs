@@ -36,6 +36,9 @@ pub const LATCH_MS: u64 = 300;
 /// A meter frame older than this, 3 meter periods of 40 ms, no longer
 /// lights a duck key or a strip's meter.
 pub const FRAME_STALE_MS: u64 = 120;
+/// A meter period: a held frame's levels go out again this often, as a
+/// new frame's would.
+pub const METER_PERIOD_MS: u64 = FRAME_STALE_MS / 3;
 /// A peak above this lights CLIP: the top 1 dB of the digital scale,
 /// close to clipping.
 pub const CLIP_DBFS: f64 = -1.0;
@@ -220,8 +223,9 @@ struct Shown {
     rings: [Option<u8>; 8],
     meters: [Option<u8>; 8],
     clips: [Option<bool>; 8],
-    /// The meter frame the levels were last sent for.
-    meter_frame: Option<u64>,
+    /// The meter frame the levels were last sent for, and the meter
+    /// period since it came while it is held.
+    meter_frame: Option<(u64, u64)>,
     /// 16 cells: 8 per line.
     cells: [Option<String>; 16],
     colours: Option<[u8; 8]>,
@@ -1043,6 +1047,16 @@ impl Surface {
     pub fn render(&mut self, engine: &Engine, now: u64) -> Vec<(usize, Vec<u8>)> {
         let mut out = Vec::new();
         for i in 0..self.units.len() {
+            let peaks = engine.peaks();
+            let held = engine.meters_held(now);
+            let frame = (
+                peaks.frames,
+                if held {
+                    now.saturating_sub(peaks.at) / METER_PERIOD_MS
+                } else {
+                    0
+                },
+            );
             let view: Vec<StripView> = (0..=mcu::MASTER)
                 .map(|s| self.strip_view(engine, i, s, now))
                 .collect();
@@ -1072,12 +1086,12 @@ impl Surface {
                 let s8 = s as u8;
                 // The overload goes out on crossing CLIP_DBFS either way,
                 // before the level; a level goes out on every new meter
-                // frame, as an X-Touch lets it fall, silence once.
+                // frame, and every meter period while a frame is held,
+                // as an X-Touch lets it and CLIP fall, silence once.
                 if u.shown.clips[s] != Some(v.clip) {
                     out.push((i, mcu::meter_clip(s8, v.clip)));
                     u.shown.clips[s] = Some(v.clip);
                 }
-                let frame = engine.peaks().frames;
                 if u.shown.meters[s] != Some(v.meter)
                     || (u.shown.meter_frame != Some(frame) && v.meter > 0)
                 {
@@ -1124,7 +1138,7 @@ impl Surface {
                     }
                 }
             }
-            u.shown.meter_frame = Some(engine.peaks().frames);
+            u.shown.meter_frame = Some(frame);
             // A sign-in shows on white, never on the last session's colours.
             let colours = match sign_in {
                 Some(_) => [mcu::WHITE; 8],
