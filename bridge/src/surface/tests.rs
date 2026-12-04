@@ -1274,14 +1274,9 @@ fn a_frame_stands_while_its_primary_is_silent() {
     // Without a word from the primary, it stands for the hold at most.
     peak(&mut e, -0.5, 1000);
     s.render(&e, 1000);
-    assert_eq!(
-        meter_of(&s.render(&e, 1000 + crate::engine::METER_HOLD_MS - 1), 0),
-        vec![14]
-    );
-    assert_eq!(
-        meter_of(&s.render(&e, 1000 + crate::engine::METER_HOLD_MS), 0),
-        vec![15, 0]
-    );
+    let hold = e.meter_hold_ms();
+    assert_eq!(meter_of(&s.render(&e, 1000 + hold - 1), 0), vec![14]);
+    assert_eq!(meter_of(&s.render(&e, 1000 + hold), 0), vec![15, 0]);
 }
 
 /// A live engine answered as principal `ben`.

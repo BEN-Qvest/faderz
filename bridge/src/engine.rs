@@ -56,10 +56,6 @@ pub const COMMIT_SETTLE_MS: u64 = HEARTBEAT_MS;
 pub const METER_CREDIT_CAP: u32 = 8;
 /// Credits are topped up to the cap once this many or fewer are left.
 pub const CREDIT_REFILL_AT: u32 = METER_CREDIT_CAP / 2;
-/// How long the last meter frame stands at most while the primary that
-/// sent it is silent or replaced: a dead primary told and a new one
-/// synced.
-pub const METER_HOLD_MS: u64 = DEAD_MS + SYNC_TIMEOUT_MS;
 
 pub type LinkId = u64;
 
@@ -464,8 +460,15 @@ impl Engine {
         &self.peaks
     }
 
+    /// How long the last meter frame stands at most while the primary that
+    /// sent it is silent or replaced: a dead primary told, with the slack
+    /// of a slow link, and a new one synced.
+    pub fn meter_hold_ms(&self) -> u64 {
+        self.dead_ms() + self.sync_timeout()
+    }
+
     /// Whether the last meter frame still stands at `now`, however old: up
-    /// to [`METER_HOLD_MS`] after it came, unless the live primary that
+    /// to [`Engine::meter_hold_ms`] after it came, unless the live primary that
     /// sent it is heard from once frames are overdue
     /// ([`crate::surface::FRAME_STALE_MS`]) without sending another. A
     /// primary that went silent is told dead only after [`DEAD_MS`], and a
@@ -473,7 +476,7 @@ impl Engine {
     /// stale.
     pub fn meters_held(&self, now: u64) -> bool {
         let at = self.peaks.at;
-        if self.peaks.frames == 0 || now >= at + METER_HOLD_MS {
+        if self.peaks.frames == 0 || now >= at + self.meter_hold_ms() {
             return false;
         }
         let heard = self.primary().is_some_and(|p| {

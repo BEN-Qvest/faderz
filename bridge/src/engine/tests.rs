@@ -679,6 +679,32 @@ fn a_new_meter_layout_drops_the_last_frames_readings() {
     assert!(e.duck("comm").is_none());
 }
 
+/// The hold lasts until a dead primary is told and a new one synced,
+/// both of which take longer on a slow link.
+#[test]
+fn a_meter_frame_is_held_as_long_as_a_slow_link_takes_to_fail_over() {
+    let shape = json!({ "channels": [{ "id": "ch1", "width": 1 }], "buses": [] });
+    let mut e = engine(1);
+    e.start(0);
+    e.opened(1, 0);
+    e.received(1, &meter_snapshot("r1", 5, shape.clone()), 0);
+    let fast = e.meter_hold_ms();
+    assert_eq!(fast, DEAD_MS + SYNC_TIMEOUT_MS);
+    for _ in 0..8 {
+        e.rtt.sample(4500.0);
+    }
+    assert!(e.dead_ms() > DEAD_MS);
+    let slow = e.meter_hold_ms();
+    assert_eq!(slow, e.dead_ms() + e.sync_timeout());
+    let layout = Layout::of(&shape).unwrap();
+    e.binary(1, &layout.frame_with(&[-2000], &[]), 10);
+    // Silent past the fast link's hold: the dead primary is not told yet.
+    assert!(e.meters_held(10 + fast));
+    assert!(10 + fast < e.dead_ms() + 10);
+    assert!(e.meters_held(10 + slow - 1));
+    assert!(!e.meters_held(10 + slow));
+}
+
 #[test]
 fn continuous_paths_follow_the_contract() {
     for p in [
