@@ -8,8 +8,12 @@ import { RawClient, faderCenter, live, resetMock, serverState } from './support'
 test.use({ baseURL: PERF_URL, viewport: { width: 1600, height: 1000 }, trace: 'off' });
 
 const WINDOW_MS = 5000;
-/** Bound on the 99th percentile of patch time in the window, ms. */
-const PATCH_P99_MS = 4;
+/**
+ * Bound on the median patch time in the window, the three pages pooled,
+ * ms: about twice the median on CI. Patch measures come in steps of
+ * 0.1 ms, so the bound lies between two steps.
+ */
+const PATCH_P50_MS = 0.65;
 /**
  * Bound on the DOM nodes a patch changes, averaged over the window: an
  * attribute or text change counts one, a node added or removed one per
@@ -118,7 +122,7 @@ test.beforeEach(async ({ request }) => resetMock(request));
 // does not make the test pass: failOnFlakyTests fails the run either way.
 test.describe.configure({ retries: 1 });
 
-test('three clients moving faders with meters on and duck groups firing stay under 4 ms patches at p99, with a patch per frame at most and few DOM mutations per patch', { tag: '@mock' }, async ({ browser, request }, info) => {
+test('three clients moving faders with meters on and duck groups firing keep the median patch under 0.65 ms, with a patch per frame at most and few DOM mutations per patch', { tag: '@mock' }, async ({ browser, request }, info) => {
   test.setTimeout(60_000);
   expect((await serverState(request)).shape.channels).toHaveLength(64);
   const contexts = await Promise.all([0, 1, 2].map(() => browser.newContext({ baseURL: PERF_URL, viewport: { width: 1600, height: 1000 } })));
@@ -167,6 +171,7 @@ test('three clients moving faders with meters on and duck groups firing stay und
     await request.post('/__mock/ducks/script?ms=0');
     await stopTracing();
     for (const p of pages) expect(await p.evaluate(() => (window as unknown as { __duckChanges: number }).__duckChanges)).toBeGreaterThanOrEqual(3);
+    const allPatchMs: number[] = [];
     for (const [i, p] of pages.entries()) {
       const r = await p.evaluate((t0) => {
         const w = window as unknown as { __longTasks: Entry[]; __patches: Entry[] };
@@ -185,11 +190,13 @@ test('three clients moving faders with meters on and duck groups firing stay und
       const patches = ends[i]!.patches - starts[i]!.patches;
       const frames = ends[i]!.frames - starts[i]!.frames;
       const mutationsPerPatch = (ends[i]!.mutations - starts[i]!.mutations) / patches;
+      allPatchMs.push(...r.patchMs);
       const maxWindowPatch = Math.max(...r.patchMs);
+      const p50WindowPatch = percentile(r.patchMs, 0.5);
       const p99WindowPatch = percentile(r.patchMs, 0.99);
       test.info().annotations.push({
         type: `page ${i + 1}`,
-        description: JSON.stringify({ moves: moves[i], patches, frames, mutationsPerPatch, maxFrameMutations, p99WindowPatch, maxWindowPatch, maxPatchMs: r.maxPatchMs, longTasks: r.longTasks, loadLongTasks: r.allLongTasks }),
+        description: JSON.stringify({ moves: moves[i], patches, frames, mutationsPerPatch, maxFrameMutations, p50WindowPatch, p99WindowPatch, maxWindowPatch, maxPatchMs: r.maxPatchMs, longTasks: r.longTasks, loadLongTasks: r.allLongTasks }),
       });
       expect(moves[i]!).toBeGreaterThan(20);
       expect(patches).toBeGreaterThan(0);
@@ -208,15 +215,22 @@ test('three clients moving faders with meters on and duck groups firing stay und
         // uploads on failure, and not copied into the report.
         await writeFile(test.info().outputPath('performance-trace.json'), (await stopTracing())!);
       }
-      // Wall time on a shared runner includes time the main thread is
-      // runnable but not scheduled, which any one task or patch can take:
-      // long tasks and the slowest patch are recorded, not judged, and
-      // the patch tail is judged by its 99th percentile. The work a patch
-      // makes is judged by the counts above, and a layout of the whole
-      // page by the layout test below; script work outside a patch, such
-      // as decoding meter frames, by none.
-      expect(p99WindowPatch).toBeLessThan(PATCH_P99_MS);
     }
+    // Wall time on a shared runner includes time the main thread is
+    // runnable but not scheduled, which any one patch can take, and the
+    // three pages keep the runner's cores busy: long tasks and the patch
+    // tail are recorded, not judged. The median over every patch of the
+    // three pages is judged: preemption of a few patches leaves it, a
+    // cost that every patch pays moves it. The work a patch makes is
+    // judged by the counts above, and a layout of the whole page by the
+    // layout test below; script work outside a patch, such as decoding
+    // meter frames, by none.
+    const p50Patch = percentile(allPatchMs, 0.5);
+    test.info().annotations.push({
+      type: 'pages pooled',
+      description: JSON.stringify({ patches: allPatchMs.length, p50Patch, p99Patch: percentile(allPatchMs, 0.99), maxPatch: Math.max(...allPatchMs) }),
+    });
+    expect(p50Patch).toBeLessThan(PATCH_P50_MS);
   } finally {
     await request.post('/__mock/ducks/script?ms=0');
     // A test that fails inside the window leaves no trace running.
