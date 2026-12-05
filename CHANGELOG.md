@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.11](https://github.com/danielclasen/faderz/compare/v0.7.10...v0.7.11) (2026-12-05)
+
+
+### Bug Fixes
+
+* **bridge:** keep the surface unchanged across a failover ([#228](https://github.com/danielclasen/faderz/issues/228)) ([97d1a78](https://github.com/danielclasen/faderz/commit/97d1a7801e3882a66a80f6e30a60f2c40bf36524))
+* **ws:** share a selection with every replica of a set ([#227](https://github.com/danielclasen/faderz/issues/227)) ([e3040e0](https://github.com/danielclasen/faderz/commit/e3040e03aef39ab7f1da5a8dc2762ce894842279))
+
 ## [0.7.10](https://github.com/danielclasen/faderz/compare/v0.7.9...v0.7.10) (2026-12-03)
 
 

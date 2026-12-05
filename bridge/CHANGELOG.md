@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.6](https://github.com/danielclasen/faderz/compare/faderz-bridge-v0.4.5...faderz-bridge-v0.4.6) (2026-12-05)
+
+
+### Bug Fixes
+
+* **bridge:** keep the surface unchanged across a failover ([#228](https://github.com/danielclasen/faderz/issues/228)) ([97d1a78](https://github.com/danielclasen/faderz/commit/97d1a7801e3882a66a80f6e30a60f2c40bf36524))
+
 ## [0.4.5](https://github.com/danielclasen/faderz/compare/faderz-bridge-v0.4.4...faderz-bridge-v0.4.5) (2026-12-02)
 
 
