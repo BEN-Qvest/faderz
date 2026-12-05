@@ -16,7 +16,7 @@ use std::time::Duration;
 use faderz_bridge::auth::{self, Signed};
 use faderz_bridge::bridge::{self, Credentials, Options, Static};
 use faderz_bridge::emulator::Emulator;
-use faderz_bridge::mcu::{Device, Key, Led};
+use faderz_bridge::mcu::{self, Device, Key, Led};
 use faderz_bridge::mirror::Mirror;
 use faderz_bridge::session;
 use faderz_bridge::surface::{Motor, UnitSpec};
@@ -314,6 +314,11 @@ impl Screen {
         &self.mirror
     }
 
+    async fn select(&mut self, element: &str) {
+        let m = json!({ "type": "select", "element": element });
+        self.ws.send(Message::text(m.to_string())).await.unwrap();
+    }
+
     async fn command(&mut self, kind: &str, path: &str, value: Option<Value>) {
         self.seq += 1;
         let mut m = json!({ "type": kind, "id": session::uuid(), "seq": self.seq, "path": path });
@@ -527,14 +532,21 @@ async fn a_fader_held_on_a_screen_is_refused_and_shown() {
 async fn the_bridge_reconnects_after_faderz_restarts() {
     let mut f = Faderz::start().await;
     let mut b = Bridge::start(&f);
-    {
-        let mut screen = Screen::connect(&f).await;
-        screen
-            .until(|m| console(m, "xt").is_some_and(|c| c["connected"] == true))
-            .await;
-    }
+    // A screen selects ch1 and SELECT on strip 1 follows it.
+    let mut before = Screen::connect(&f).await;
+    before
+        .until(|m| console(m, "xt").is_some_and(|c| c["connected"] == true))
+        .await;
+    before.select("ch1").await;
+    assert!(
+        b.main
+            .until(WAIT, |e| e.led(Key::Select(0)) == Led::On)
+            .await
+    );
+    let shown = b.main.received.len();
     f.kill();
     f.spawn().await;
+    drop(before);
     let mut screen = Screen::connect(&f).await;
     let handle = b.handle.clone();
     screen
@@ -543,6 +555,12 @@ async fn the_bridge_reconnects_after_faderz_restarts() {
                 .is_some_and(|c| c["connected"] == true && c["handle"] == handle.as_str())
         })
         .await;
+    // The restarted faderz lists no selection; the LED stays lit. The
+    // screen answers pings meanwhile, so faderz keeps it.
+    screen.take(Duration::from_secs(1)).await;
+    b.main.pump();
+    let dark = mcu::led(Key::Select(0), Led::Off);
+    assert!(!b.main.received[shown..].contains(&dark));
     b.main.touch(2);
     b.main.move_fader(2, taper::db_to_fader(0.0));
     screen

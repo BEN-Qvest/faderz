@@ -250,7 +250,7 @@ console shows the bridge's controls as `<console> (<user>)`.
 | V-Pot turn | Sets `/channels/<id>/pan/lr` by 0.02 per detent, clockwise to the right, within -1 to 1 and at most 50 per second; nothing while another session holds it |
 | V-Pot push | With ALT held, centres `/channels/<id>/pan/lr`, as Alt+0 on a screen; alone it does nothing |
 | V-Pot ring | The pan from the centre out, 11 LEDs; the centre LED alone only at the exact centre |
-| Strip meter | The channel's highest peak leg as the console's meter draws it: its height on the console's scale on 7 LEDs, sent again with every meter frame as the surface lets it fall, dark once the last frame is 120 ms old or past the last channel |
+| Strip meter | The channel's highest peak leg as the console's meter draws it: its height on the console's scale on 7 LEDs, sent again with every meter frame as the surface lets it fall, dark once the last frame is 120 ms old and faderz has been heard from since then ([Connection](#connection)), or past the last channel |
 | CLIP | On while that peak is above -1 dBFS, close to clipping; sent on crossing that either way, before the level. While it is on, the level sent is 14, the overload, in place of a bar |
 | REC | No action, unless `keys` binds it to a duck group |
 | F1 to F8 (X-Touch) | The shape's duck groups in order, or what `keys` binds (below) |
@@ -277,7 +277,8 @@ and line 2 reads `<group name> held by <holder>`; a tap still toggles
 the mode. While a key of a bypassed group is down, line 2 reads
 `<group name> bypassed`. After messages from a network surface went
 missing, a held duck key is let go after 1.5 seconds, as a fader is. A key also lights while its group ducks, from the last meter
-frame, if it is no older than 120 ms.
+frame, if it is no older than 120 ms or still stands
+([Connection](#connection)).
 
 SELECT is shared with the screens signed in as the bridge's principal.
 A SELECT press opens or switches the panel on each of them. A press on
@@ -322,8 +323,27 @@ The bridge speaks the protocol in
 [USAGE.md](USAGE.md#websocket) with kind `console`. After every
 snapshot or resume on a new primary connection it releases every
 control its session owns that no fader holds, touches again what a held
-fader lost, and registers its consoles again. The primary connection
-takes meter frames for the strip meters and the duck keys' LEDs.
+fader lost, and registers its consoles again. While the session's lease
+runs, as when replicas restart in turn, it still holds what it held, so
+no release or touch goes out. The surface keeps all it shows meanwhile
+and is sent only what the new primary's state changes. The first
+`selections` of a new primary are a baseline: a screen missing from it
+is not taken as having let go, and one it lists for the first time is
+not followed; a screen it lists with another selection than before is
+followed. That needs its connection to have delivered a revision past
+the one the list shown came with, as a replica behind the old primary
+can list an older selection; otherwise the list is a baseline only, and
+the next one on that connection is followed as usual. The primary
+connection takes meter frames for the strip meters and the duck keys'
+LEDs. A frame stands until the primary that sent it is heard from once
+the next one is overdue, so a primary that went silent, which is told
+dead only after 750 ms, leaves the meters, CLIP and a ducking key lit,
+as does the wait for a new primary's first frame. Meanwhile its levels
+go out again every 40 ms, as an X-Touch lets meters and CLIP fall by
+themselves. A frame stands at most as long as a dead primary takes to be
+told and a new one to sync, 3.75 s on a fast link and longer on a slow
+one. The meters follow the new primary's first frame, and a held frame
+can show a signal that has gone silent since.
 
 A surface is sent all it shows when its session starts, and again 300
 ms, 1 s and 3 s later: an X-Touch that has just come back drops part of

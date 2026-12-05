@@ -256,6 +256,77 @@ fn a_silent_primary_is_dead_after_750_ms_and_the_synced_standby_is_promoted() {
     assert_eq!(e.take_events().last(), Some(&Event::Synced));
 }
 
+/// Selections are each replica's view: the first list of a new primary
+/// connection is marked, a promoted standby's being the one it heard as a
+/// standby.
+#[test]
+fn the_first_selections_of_a_new_primary_are_marked() {
+    let list = |n: u64| json!([{ "session": { "handle": "h" }, "element": format!("ch{n}") }]);
+    let selections = |n: u64| {
+        json!({ "type": "selections", "replica": { "id": "r", "role": "leader" }, "selections": list(n) })
+            .to_string()
+    };
+    let events = |e: &mut Engine| -> Vec<Event> {
+        e.take_events()
+            .into_iter()
+            .filter(|ev| matches!(ev, Event::Selections { .. }))
+            .collect()
+    };
+    let mut e = live(2);
+    e.received(1, &selections(1), 1);
+    e.received(1, &selections(2), 2);
+    assert_eq!(
+        events(&mut e),
+        vec![
+            Event::Selections {
+                list: list(1),
+                first: false,
+                stale: false,
+            },
+            Event::Selections {
+                list: list(2),
+                first: false,
+                stale: false,
+            },
+        ],
+        "the first connection's lists change from nothing"
+    );
+    let sb = e.standby().unwrap().id;
+    e.opened(sb, 3);
+    e.received(
+        sb,
+        &json!({ "type": "resume", "replica": { "id": "r2", "role": "follower" },
+        "you": {}, "epoch": "1", "revision": 5, "deltas": [] })
+        .to_string(),
+        4,
+    );
+    // The standby's replica is past the revision the shown list came
+    // with: its list is newer.
+    let delta =
+        json!({ "type": "delta", "replica": { "id": "r2", "role": "follower" }, "revision": 6 });
+    e.received(sb, &delta.to_string(), 5);
+    e.received(sb, &selections(3), 5);
+    assert!(events(&mut e).is_empty(), "a standby's list is kept");
+    e.closed(1, 6);
+    assert_eq!(
+        events(&mut e),
+        vec![Event::Selections {
+            list: list(3),
+            first: true,
+            stale: false,
+        }]
+    );
+    e.received(sb, &selections(4), 7);
+    assert_eq!(
+        events(&mut e),
+        vec![Event::Selections {
+            list: list(4),
+            first: false,
+            stale: false,
+        }]
+    );
+}
+
 #[test]
 fn deadlines_grow_with_the_measured_round_trip() {
     let mut e = live(1);
@@ -585,6 +656,62 @@ fn a_meter_frame_keeps_the_duck_readings_and_another_layout_asks_once() {
     e.received(1, &meter_snapshot("r1", 5, two), 170);
     e.binary(1, &other, 200);
     assert_eq!(resyncs(&mut e).len(), 1);
+}
+
+/// A snapshot of another meter layout drops the last frame's readings:
+/// they belong to the old layout's strips and groups, and a frame held
+/// across a failover would show them on others.
+#[test]
+fn a_new_meter_layout_drops_the_last_frames_readings() {
+    let shape = |n: usize| {
+        let channels: Vec<Value> = (1..=n)
+            .map(|i| json!({ "id": format!("ch{i}"), "width": 1 }))
+            .collect();
+        json!({ "channels": channels, "buses": [], "ducks": [{ "id": "comm" }] })
+    };
+    let mut e = engine(1);
+    e.start(0);
+    e.opened(1, 0);
+    e.received(1, &meter_snapshot("r1", 5, shape(2)), 0);
+    let layout = Layout::of(&shape(2)).unwrap();
+    e.binary(
+        1,
+        &layout.frame_with(&[-50, -2000], &[[-2000, 5000, 1]]),
+        10,
+    );
+    assert_eq!(e.peaks().dbfs, vec![-0.5, -20.0]);
+    assert!(e.duck("comm").is_some());
+    e.received(1, &meter_snapshot("r1", 6, shape(2)), 20);
+    assert_eq!(e.peaks().dbfs.len(), 2, "the same layout keeps them");
+    e.received(1, &meter_snapshot("r1", 7, shape(3)), 30);
+    assert!(e.peaks().dbfs.is_empty());
+    assert!(e.duck("comm").is_none());
+}
+
+/// The hold lasts until a dead primary is told and a new one synced,
+/// both of which take longer on a slow link.
+#[test]
+fn a_meter_frame_is_held_as_long_as_a_slow_link_takes_to_fail_over() {
+    let shape = json!({ "channels": [{ "id": "ch1", "width": 1 }], "buses": [] });
+    let mut e = engine(1);
+    e.start(0);
+    e.opened(1, 0);
+    e.received(1, &meter_snapshot("r1", 5, shape.clone()), 0);
+    let fast = e.meter_hold_ms();
+    assert_eq!(fast, DEAD_MS + SYNC_TIMEOUT_MS);
+    for _ in 0..8 {
+        e.rtt.sample(4500.0);
+    }
+    assert!(e.dead_ms() > DEAD_MS);
+    let slow = e.meter_hold_ms();
+    assert_eq!(slow, e.dead_ms() + e.sync_timeout());
+    let layout = Layout::of(&shape).unwrap();
+    e.binary(1, &layout.frame_with(&[-2000], &[]), 10);
+    // Silent past the fast link's hold: the dead primary is not told yet.
+    assert!(e.meters_held(10 + fast));
+    assert!(10 + fast < e.dead_ms() + 10);
+    assert!(e.meters_held(10 + slow - 1));
+    assert!(!e.meters_held(10 + slow));
 }
 
 #[test]

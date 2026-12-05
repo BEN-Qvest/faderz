@@ -36,6 +36,9 @@ pub const LATCH_MS: u64 = 300;
 /// A meter frame older than this, 3 meter periods of 40 ms, no longer
 /// lights a duck key or a strip's meter.
 pub const FRAME_STALE_MS: u64 = 120;
+/// A meter period: a held frame's levels go out again this often, as a
+/// new frame's would.
+pub const METER_PERIOD_MS: u64 = FRAME_STALE_MS / 3;
 /// A peak above this lights CLIP: the top 1 dB of the digital scale,
 /// close to clipping.
 pub const CLIP_DBFS: f64 = -1.0;
@@ -220,8 +223,9 @@ struct Shown {
     rings: [Option<u8>; 8],
     meters: [Option<u8>; 8],
     clips: [Option<bool>; 8],
-    /// The meter frame the levels were last sent for.
-    meter_frame: Option<u64>,
+    /// The meter frame the levels were last sent for, and the meter
+    /// period since it came while it is held.
+    meter_frame: Option<(u64, u64)>,
     /// 16 cells: 8 per line.
     cells: [Option<String>; 16],
     colours: Option<[u8; 8]>,
@@ -903,15 +907,20 @@ impl Surface {
             Event::Requested { path, from } => {
                 tracing::info!(path, from = %short_name(from), "asked to give up a control");
             }
-            Event::Selections(list) => self.follow(list, engine),
+            Event::Selections { list, first, stale } => {
+                self.follow(list, *first && !*stale, *first && *stale, engine)
+            }
             Event::Error(e) => tracing::warn!("{e}"),
         }
     }
 
     /// Shows on the SELECT LEDs what a screen signed in as this bridge's
     /// principal selected last, dark once that screen's selection is gone,
-    /// its panel closed or the screen left.
-    fn follow(&mut self, list: &Value, engine: &mut Engine) {
+    /// its panel closed or the screen left. The `first` list of a new
+    /// primary is a baseline: only a screen it lists with another
+    /// selection than the list before is followed. A `stale` one may be
+    /// older than what is shown, and only stands as the baseline.
+    fn follow(&mut self, list: &Value, first: bool, stale: bool, engine: &mut Engine) {
         let Some(me) = engine.principal() else { return };
         // A closed entry selects nothing.
         let screens: BTreeMap<String, String> = (list.as_array().into_iter().flatten())
@@ -926,10 +935,18 @@ impl Surface {
             .collect();
         // A screen that changed to what the LEDs show followed a SELECT
         // press; one that moved elsewhere in the same message is taken.
-        let changed = (screens.keys().chain(self.screens.keys())).find_map(|h| {
-            let now = screens.get(h).cloned();
-            (now != self.screens.get(h).cloned() && now != self.selected).then_some(now)
-        });
+        // In the first list of a new primary only a screen listed before
+        // and still listed can have changed: one missing need not have
+        // let go, and one listed anew need not have selected since.
+        let known = |h: &&String| {
+            !stale && (!first || (screens.contains_key(*h) && self.screens.contains_key(*h)))
+        };
+        let changed = (screens.keys().chain(self.screens.keys()))
+            .filter(known)
+            .find_map(|h| {
+                let now = screens.get(h).cloned();
+                (now != self.screens.get(h).cloned() && now != self.selected).then_some(now)
+            });
         self.screens = screens;
         if let Some(element) = changed {
             self.selected = element;
@@ -1034,6 +1051,16 @@ impl Surface {
     pub fn render(&mut self, engine: &Engine, now: u64) -> Vec<(usize, Vec<u8>)> {
         let mut out = Vec::new();
         for i in 0..self.units.len() {
+            let peaks = engine.peaks();
+            let held = engine.meters_held(now);
+            let frame = (
+                peaks.frames,
+                if held {
+                    now.saturating_sub(peaks.at) / METER_PERIOD_MS
+                } else {
+                    0
+                },
+            );
             let view: Vec<StripView> = (0..=mcu::MASTER)
                 .map(|s| self.strip_view(engine, i, s, now))
                 .collect();
@@ -1063,12 +1090,12 @@ impl Surface {
                 let s8 = s as u8;
                 // The overload goes out on crossing CLIP_DBFS either way,
                 // before the level; a level goes out on every new meter
-                // frame, as an X-Touch lets it fall, silence once.
+                // frame, and every meter period while a frame is held,
+                // as an X-Touch lets it and CLIP fall, silence once.
                 if u.shown.clips[s] != Some(v.clip) {
                     out.push((i, mcu::meter_clip(s8, v.clip)));
                     u.shown.clips[s] = Some(v.clip);
                 }
-                let frame = engine.peaks().frames;
                 if u.shown.meters[s] != Some(v.meter)
                     || (u.shown.meter_frame != Some(frame) && v.meter > 0)
                 {
@@ -1115,7 +1142,7 @@ impl Surface {
                     }
                 }
             }
-            u.shown.meter_frame = Some(engine.peaks().frames);
+            u.shown.meter_frame = Some(frame);
             // A sign-in shows on white, never on the last session's colours.
             let colours = match sign_in {
                 Some(_) => [mcu::WHITE; 8],
@@ -1237,7 +1264,7 @@ impl Surface {
         // the console's meter scale, CLIP close to clipping.
         let peaks = engine.peaks();
         let index = self.bank + self.units[unit].offset + usize::from(strip);
-        let peak = (now < peaks.at + FRAME_STALE_MS)
+        let peak = (now < peaks.at + FRAME_STALE_MS || engine.meters_held(now))
             .then(|| peaks.dbfs.get(index).copied())
             .flatten();
         let clip = peak.is_some_and(|p| p > CLIP_DBFS);
@@ -1296,12 +1323,13 @@ fn meter_position(db: f64) -> f64 {
 
 /// A duck key's LED: on while the group is held or latched in, blinking
 /// while it is bypassed (`mode` `off`) and not held, on while it ducks its
-/// targets by a meter frame younger than `FRAME_STALE_MS`, else off.
+/// targets by a meter frame younger than `FRAME_STALE_MS` or held across
+/// a failover, else off.
 fn duck_led(engine: &Engine, duck: &str, now: u64) -> Led {
     let at = |leaf: &str| engine.display(&format!("/ducks/{duck}/{leaf}")).cloned();
-    let ducking = engine
-        .duck(duck)
-        .is_some_and(|d| d.envelope > 0.0 && now < d.at + FRAME_STALE_MS);
+    let ducking = engine.duck(duck).is_some_and(|d| {
+        d.envelope > 0.0 && (now < d.at + FRAME_STALE_MS || engine.meters_held(now))
+    });
     if at("hold") == Some(json!(true)) || at("mode") == Some(json!("on")) {
         Led::On
     } else if at("mode") == Some(json!("off")) {

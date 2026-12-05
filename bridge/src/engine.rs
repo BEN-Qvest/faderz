@@ -97,8 +97,17 @@ pub enum Event {
     /// A refusal or failure that concerns no control of a strip.
     Error(String),
     /// What every session has selected, from the primary: entries of
-    /// `session` (an owner record) and `element`.
-    Selections(Value),
+    /// `session` (an owner record) and `element`. `first` on the first
+    /// list from a primary connection after another one's: it says what
+    /// the new primary knows, not what changed. `stale` on a first list
+    /// whose connection had not delivered a revision past the one the
+    /// list shown last came with: a replica behind the old primary can
+    /// list a selection older than the one shown.
+    Selections {
+        list: Value,
+        first: bool,
+        stale: bool,
+    },
 }
 
 /// Round-trip time estimate, as TCP keeps it (RFC 6298).
@@ -194,6 +203,10 @@ struct Link {
     synced: bool,
     /// Opened to hand the session over to a new credential.
     handover: bool,
+    /// The last revision heard on it.
+    revision: u64,
+    /// The last selections heard on it, and its revision then.
+    selections: Option<(Value, u64)>,
 }
 
 impl Link {
@@ -302,6 +315,10 @@ pub struct Engine {
     closed: Option<LinkId>,
     /// The principal the primary connection was answered as.
     principal: Option<String>,
+    /// The link the last selections went to the surface from.
+    selections_from: Option<LinkId>,
+    /// The revision of the link the last selections came on, then.
+    selections_revision: u64,
     consoles: BTreeMap<String, Console>,
     /// Registrations refused with 409 in a row, and when they go out again.
     console_refusals: u32,
@@ -315,6 +332,8 @@ pub struct Engine {
     ducks: BTreeMap<String, Duck>,
     /// The channels' peaks of the last meter frame, in shape order.
     peaks: Peaks,
+    /// The link the last meter frame came on.
+    frames_from: Option<LinkId>,
     actions: Vec<Action>,
     events: Vec<Event>,
     ids: Box<dyn FnMut() -> String + Send>,
@@ -364,6 +383,8 @@ impl Engine {
             selection: None,
             closed: None,
             principal: None,
+            selections_from: None,
+            selections_revision: 0,
             consoles: BTreeMap::new(),
             console_refusals: 0,
             console_retry_at: None,
@@ -372,6 +393,7 @@ impl Engine {
             credits: 0,
             ducks: BTreeMap::new(),
             peaks: Peaks::default(),
+            frames_from: None,
             actions: Vec::new(),
             events: Vec::new(),
             ids,
@@ -448,6 +470,33 @@ impl Engine {
     /// The channels' peaks of the last meter frame.
     pub fn peaks(&self) -> &Peaks {
         &self.peaks
+    }
+
+    /// How long the last meter frame stands at most while the primary that
+    /// sent it is silent or replaced: a dead primary told, with the slack
+    /// of a slow link, and a new one synced.
+    pub fn meter_hold_ms(&self) -> u64 {
+        self.dead_ms() + self.sync_timeout()
+    }
+
+    /// Whether the last meter frame still stands at `now`, however old: up
+    /// to [`Engine::meter_hold_ms`] after it came, unless the live primary that
+    /// sent it is heard from once frames are overdue
+    /// ([`crate::surface::FRAME_STALE_MS`]) without sending another. A
+    /// primary that went silent is told dead only after [`DEAD_MS`], and a
+    /// new one sends frames once it is synced; meanwhile the frame is not
+    /// stale.
+    pub fn meters_held(&self, now: u64) -> bool {
+        let at = self.peaks.at;
+        if self.peaks.frames == 0 || now >= at + self.meter_hold_ms() {
+            return false;
+        }
+        let heard = self.primary().is_some_and(|p| {
+            self.sync == Sync::Live
+                && Some(p.id) == self.frames_from
+                && p.last_rx >= at + crate::surface::FRAME_STALE_MS
+        });
+        !heard
     }
 
     /// Whether a touch of `path` is waiting for its answer.
@@ -574,6 +623,8 @@ impl Engine {
             replicas: None,
             synced: false,
             handover: false,
+            revision: 0,
+            selections: None,
         });
         self.actions.push(Action::Connect { link: id, endpoint });
         id
@@ -720,6 +771,18 @@ impl Engine {
         });
         self.send(link, &promote);
         self.resync(false, now);
+        // What it heard as a standby is what later lists change from.
+        if let Some((list, revision)) = self.link(link).and_then(|l| l.selections.clone()) {
+            self.selections(link, list, revision);
+        }
+    }
+
+    fn selections(&mut self, link: LinkId, list: Value, revision: u64) {
+        let first = self.selections_from.is_some_and(|l| l != link);
+        let stale = first && revision <= self.selections_revision;
+        self.selections_from = Some(link);
+        self.selections_revision = revision;
+        self.events.push(Event::Selections { list, first, stale });
     }
 
     fn resync(&mut self, full: bool, now: u64) {
@@ -835,6 +898,7 @@ impl Engine {
                         at: now,
                         frames: self.peaks.frames.wrapping_add(1),
                     };
+                    self.frames_from = Some(link);
                 }
                 Err(Mismatch::Fingerprint)
                     if self.sync == Sync::Live && !self.layout_resync_sent =>
@@ -871,6 +935,11 @@ impl Engine {
         };
         if let Some(id) = msg["replica"]["id"].as_str() {
             l.replica = Some(id.to_owned());
+        }
+        if matches!(msg["type"].as_str(), Some("snapshot" | "resume" | "delta"))
+            && let Some(r) = msg["revision"].as_u64()
+        {
+            l.revision = l.revision.max(r);
         }
         let role = l.role;
         match msg["type"].as_str().unwrap_or_default() {
@@ -926,9 +995,14 @@ impl Engine {
                 self.send(link, &json!({ "type": "resync" }));
                 self.sync_by = Some(now + self.sync_timeout());
             }
-            "selections" if role == Role::Primary => {
-                self.events
-                    .push(Event::Selections(msg["selections"].clone()));
+            "selections" => {
+                let list = msg["selections"].clone();
+                let l = self.link_mut(link).expect("present");
+                let revision = l.revision;
+                l.selections = Some((list.clone(), revision));
+                if role == Role::Primary {
+                    self.selections(link, list, revision);
+                }
             }
             "controlRequest" if role == Role::Primary => {
                 if let Some(path) = msg["path"].as_str() {
@@ -956,6 +1030,7 @@ impl Engine {
         }
         if other_history {
             tracing::warn!("the cluster started a new history; taking its state");
+            self.selections_revision = 0;
         }
         let answering = self.sync == Sync::Syncing;
         self.mirror.snapshot(msg);
@@ -963,6 +1038,13 @@ impl Engine {
         if layout != self.layout {
             self.layout = layout;
             self.layout_resync_sent = false;
+            // The last frame's readings belong to the old layout's strips
+            // and groups.
+            self.peaks = Peaks {
+                frames: self.peaks.frames,
+                ..Peaks::default()
+            };
+            self.ducks.clear();
         }
         // A snapshot can stand in for the deltas that answered commands
         // sent before the request it answers: those go out again.

@@ -678,6 +678,8 @@ fn function_key_leds_light_while_the_group_ducks_until_the_frames_go_stale() {
     e.binary(1, &frame(10_000), 130);
     assert_eq!(led(&mut s, &e, 130), vec![0x7f]);
     assert_eq!(led(&mut s, &e, 130 + FRAME_STALE_MS - 1), Vec::<u8>::new());
+    // The primary is heard from once a frame is overdue: it goes stale.
+    alive(&mut e, 130 + FRAME_STALE_MS);
     assert_eq!(
         led(&mut s, &e, 130 + FRAME_STALE_MS),
         vec![0],
@@ -1117,7 +1119,9 @@ fn a_strip_meter_shows_the_peak_on_7_leds_again_on_every_frame() {
         meter_of(&s.render(&e, 40), 1).is_empty(),
         "silence goes out once"
     );
-    // A frame older than 3 meter periods: silence, once.
+    // A frame older than 3 meter periods, and the primary heard from
+    // since: silence, once.
+    alive(&mut e, 160);
     assert_eq!(meter_of(&s.render(&e, 160), 0), vec![0]);
     assert!(meter_of(&s.render(&e, 200), 0).is_empty());
 }
@@ -1235,7 +1239,44 @@ fn a_stale_frame_while_clipping_turns_the_overload_off_and_the_meter_dark() {
     let mut s = Surface::new(units(1), None);
     peak(&mut e, -0.5, 0);
     assert_eq!(meter_of(&s.render(&e, 0), 0), vec![14, 14]);
+    alive(&mut e, FRAME_STALE_MS);
     assert_eq!(meter_of(&s.render(&e, FRAME_STALE_MS), 0), vec![15, 0]);
+}
+
+/// The primary pings: it is alive.
+fn alive(e: &mut Engine, now: u64) {
+    let ping = json!({ "type": "ping", "replica": { "id": "r1", "role": "leader" }, "t": now });
+    e.received(1, &ping.to_string(), now);
+    e.take_actions();
+}
+
+/// A frame from a primary that then says nothing stands while the primary
+/// may be dead, and goes stale once the primary is heard from, or after
+/// the hold.
+#[test]
+fn a_frame_stands_while_its_primary_is_silent() {
+    let mut e = ducking();
+    let mut s = Surface::new(units(1), None);
+    peak(&mut e, -0.5, 0);
+    assert_eq!(meter_of(&s.render(&e, 0), 0), vec![14, 14]);
+    assert_eq!(
+        meter_of(&s.render(&e, 700), 0),
+        vec![14],
+        "held, sent again"
+    );
+    alive(&mut e, 701);
+    assert_eq!(meter_of(&s.render(&e, 701), 0), vec![15, 0]);
+    // A word from the primary before the frame is overdue proves nothing.
+    peak(&mut e, -0.5, 800);
+    s.render(&e, 800);
+    alive(&mut e, 810);
+    assert_eq!(meter_of(&s.render(&e, 950), 0), vec![14], "held");
+    // Without a word from the primary, it stands for the hold at most.
+    peak(&mut e, -0.5, 1000);
+    s.render(&e, 1000);
+    let hold = e.meter_hold_ms();
+    assert_eq!(meter_of(&s.render(&e, 1000 + hold - 1), 0), vec![14]);
+    assert_eq!(meter_of(&s.render(&e, 1000 + hold), 0), vec![15, 0]);
 }
 
 /// A live engine answered as principal `ben`.
@@ -1481,6 +1522,435 @@ fn select_waits_for_the_principal() {
         json!([{ "session": mine, "element": "ch1" }]),
     );
     assert_eq!(select_led(&mut s, &e), None, "the snapshot named nobody");
+}
+
+/// Replicas restarting in turn move the bridge's primary twice: a
+/// promote of the synced standby, then a reconnect to the replica that
+/// came back, which lists none of the selections made before. The
+/// surface keeps all it shows throughout: a held fader stays held, the
+/// lit SELECT, MUTE and duck key and the rings stay lit, the meters and
+/// CLIP keep the last frame, and nothing else goes out to it.
+#[test]
+fn a_promote_and_a_reconnect_send_the_surface_nothing() {
+    let pans = [0.5, -0.3, 1.0, -1.0];
+    let fader = taper::fader_to_db(0x2000);
+    let shape = json!({ "channels": (1..=4).map(|i| json!({ "id": format!("ch{i}"), "name": format!("Ch {i}"), "width": 1 })).collect::<Vec<_>>(), "buses": [],
+        "ducks": [{ "id": "comm", "name": "Comm" }] });
+    // ch1 clips, ch2 at -20 dBFS, the duck group ducks.
+    let layout = Layout::of(&shape).expect("a layout");
+    let frame = layout.frame_with(&[-50, -2000, -6000, -6000], &[[-2000, 5000, 1]]);
+    let state = |ch2: f64| {
+        let channels: serde_json::Map<String, Value> = (1..=4)
+            .map(|i| {
+                let f = if i == 2 { ch2 } else { -90.0 };
+                let strip = json!({ "fader": f, "mute": i == 3, "solo": "off",
+                    "pan": { "lr": pans[i - 1] } });
+                (format!("ch{i}"), strip)
+            })
+            .collect();
+        json!({ "channels": channels, "consoles": [],
+            "ducks": { "comm": { "mode": "auto", "hold": false } } })
+    };
+    let at = |replica: &str, role: &str| json!({ "id": replica, "role": role });
+    let msg = |link: crate::engine::LinkId, e: &mut Engine, m: Value, now: u64| {
+        e.received(link, &m.to_string(), now);
+    };
+    let mut e = engine(2);
+    let mine = screen("ben", "aaaaaaaaaaaaaaaaaaaaaa", "ui");
+    let ana = screen("ana", "bbbbbbbbbbbbbbbbbbbbbb", "ui");
+    let you = json!({ "principal": "ben", "kind": "console", "connection": "c1" });
+    e.start(0);
+    e.opened(1, 0);
+    msg(
+        1,
+        &mut e,
+        json!({ "type": "snapshot", "replica": at("r1", "leader"), "you": you,
+        "epoch": "1", "revision": 5, "shape": shape, "state": state(-90.0), "owners": {} }),
+        0,
+    );
+    msg(
+        1,
+        &mut e,
+        json!({ "type": "selections", "replica": at("r1", "leader"), "selections": [] }),
+        0,
+    );
+    // The standby on the other replica, synced.
+    let standby = Action::Connect {
+        link: 2,
+        endpoint: 1,
+    };
+    assert!(e.take_actions().contains(&standby));
+    e.opened(2, 1);
+    msg(
+        2,
+        &mut e,
+        json!({ "type": "resume", "replica": at("r2", "follower"), "you": you,
+        "epoch": "1", "revision": 5, "deltas": [] }),
+        1,
+    );
+    msg(
+        2,
+        &mut e,
+        json!({ "type": "selections", "replica": at("r2", "follower"), "selections": [] }),
+        1,
+    );
+    let mut s = Surface::new(units(1), None).without_refresh();
+    s.register(&mut e, 1);
+    for ev in e.take_events() {
+        s.event(&ev, &mut e, 1);
+    }
+    e.take_actions();
+    let initial = s.render(&e, 1);
+    assert!(initial.contains(&(0, mcu::led(Key::Mute(2), Led::On))));
+
+    // SELECT on strip 1, which a screen of the same principal follows;
+    // strip 2's fader held and moved.
+    key(&mut s, &mut e, 24, true, 10);
+    msg(
+        1,
+        &mut e,
+        json!({ "type": "selections", "replica": at("r1", "leader"),
+        "selections": [{ "session": mine, "element": "ch1" }] }),
+        11,
+    );
+    s.input(0, &[0x90, 105, 0x7f], &mut e, 20);
+    s.input(0, &[0xe1, 0, 0x40], &mut e, 21);
+    let commands = sent(&e.take_actions(), 1);
+    let me =
+        json!({ "principal": "ben", "handle": e.handle(), "kind": "console", "connection": "c1" });
+    let origins: Vec<Value> = (commands.iter())
+        .filter(|m| m["type"] == "touch" || m["type"] == "set")
+        .map(|m| json!({ "owner": me, "commandId": m["id"], "seq": m["seq"] }))
+        .collect();
+    assert_eq!(origins.len(), 2, "{commands:?}");
+    let applied = json!({ "type": "delta", "revision": 6, "origins": origins,
+        "changes": [{ "path": "/channels/ch2/fader", "value": fader }],
+        "owners": [{ "path": "/channels/ch2/fader", "owner": me }] });
+    for (link, replica, role) in [(1, "r1", "leader"), (2, "r2", "follower")] {
+        let mut d = applied.clone();
+        d["replica"] = at(replica, role);
+        msg(link, &mut e, d, 30);
+    }
+    for ev in e.take_events() {
+        s.event(&ev, &mut e, 30);
+    }
+    e.binary(1, &frame, 30);
+    let shown = s.render(&e, 30);
+    for lit in [
+        mcu::led(Key::Select(0), Led::On),
+        mcu::led(Key::Function(0), Led::On),
+    ] {
+        assert!(
+            shown.contains(&(0, lit.clone())),
+            "{lit:02x?} in {shown:02x?}"
+        );
+    }
+    // The meter levels and CLIP: sent again with every frame, and never
+    // anything else.
+    let levels: Vec<Vec<u8>> = (shown.iter())
+        .filter(|(_, m)| m[0] == 0xd0 && !matches!(m[1] & 0x0f, 0 | 15))
+        .map(|(_, m)| m.clone())
+        .collect();
+    assert_eq!(levels.len(), 3, "{shown:02x?}");
+    let held = HashSet::from(["/channels/ch2/fader".to_owned()]);
+    assert_eq!(s.touching(), held);
+
+    // Time passes with `links` beating; what goes to faderz and to the
+    // surface is kept.
+    let mut out = Vec::new();
+    let mut commands = Vec::new();
+    let mut pass = |e: &mut Engine,
+                    s: &mut Surface,
+                    from: u64,
+                    to: u64,
+                    links: &[(crate::engine::LinkId, &str)],
+                    frames: Option<crate::engine::LinkId>| {
+        let mut connects = Vec::new();
+        for now in (from..=to).step_by(10) {
+            for &(link, replica) in links {
+                let ping = json!({ "type": "ping", "replica": at(replica, "leader"), "t": now });
+                e.received(link, &ping.to_string(), now);
+            }
+            if let Some(link) = frames.filter(|_| now.is_multiple_of(40)) {
+                e.binary(link, &frame, now);
+            }
+            e.tick(now);
+            s.tick(e, now);
+            for ev in e.take_events() {
+                s.event(&ev, e, now);
+            }
+            for a in e.take_actions() {
+                match a {
+                    Action::Connect { link, endpoint } => connects.push((link, endpoint)),
+                    Action::Send { text, .. } => {
+                        commands.push(serde_json::from_str::<Value>(&text).unwrap())
+                    }
+                    Action::Close { .. } => {}
+                }
+            }
+            out.extend(s.render(e, now).into_iter().map(|(_, m)| (now, m)));
+        }
+        connects
+    };
+    pass(&mut e, &mut s, 40, 500, &[(1, "r1"), (2, "r2")], Some(1));
+
+    // r1 stops answering: it is told dead, the standby is promoted and
+    // answers, and r2's selections, which never listed the screen on r1,
+    // change for a screen of someone else.
+    pass(&mut e, &mut s, 510, 1300, &[(2, "r2")], None);
+    msg(
+        2,
+        &mut e,
+        json!({ "type": "resume", "replica": at("r2", "leader"), "you": you,
+        "epoch": "1", "revision": 6, "deltas": [] }),
+        1310,
+    );
+    msg(
+        2,
+        &mut e,
+        json!({ "type": "selections", "replica": at("r2", "leader"),
+        "selections": [{ "session": ana, "element": "ch3" }] }),
+        1320,
+    );
+    pass(&mut e, &mut s, 1330, 2200, &[(2, "r2")], Some(2));
+
+    // r2 restarts while r1 is not back as a standby yet: the bridge
+    // reconnects to r1, whose snapshot still has the fader this
+    // session's, and whose selections are empty.
+    e.closed(2, 2210);
+    let connects = pass(&mut e, &mut s, 2220, 2500, &[], None);
+    let &(link, endpoint) = connects.last().expect("reconnects");
+    assert_eq!(endpoint, 0);
+    e.opened(link, 2510);
+    msg(
+        link,
+        &mut e,
+        json!({ "type": "snapshot", "replica": at("r1", "leader"), "you": you,
+        "epoch": "1", "revision": 6, "shape": shape, "state": state(fader),
+        "owners": { "/channels/ch2/fader": me } }),
+        2520,
+    );
+    msg(
+        link,
+        &mut e,
+        json!({ "type": "selections", "replica": at("r1", "leader"), "selections": [] }),
+        2520,
+    );
+    pass(&mut e, &mut s, 2530, 3500, &[(link, "r1")], Some(link));
+
+    let other: Vec<&Vec<u8>> = (out.iter())
+        .map(|(_, m)| m)
+        .filter(|m| !levels.contains(m))
+        .collect();
+    assert!(other.is_empty(), "sent to the surface: {other:02x?}");
+    // An X-Touch lets meters and CLIP fall by themselves: strip 1's held
+    // level and CLIP go out again every meter period, across both gaps.
+    let clipping = mcu::meter(0, 14);
+    let times: Vec<u64> = (out.iter())
+        .filter(|(_, m)| *m == clipping)
+        .map(|(t, _)| *t)
+        .collect();
+    let longest = times.windows(2).map(|w| w[1] - w[0]).max();
+    assert!(
+        longest <= Some(METER_PERIOD_MS + 10),
+        "strip 1 at {times:?}"
+    );
+    assert!(times.last() > Some(&3400));
+    assert!(commands.iter().any(|m| m["type"] == "promote"));
+    let ownership: Vec<&Value> = (commands.iter())
+        .filter(|m| matches!(m["type"].as_str(), Some("touch" | "release" | "select")))
+        .collect();
+    assert!(ownership.is_empty(), "sent to faderz: {ownership:?}");
+    assert_eq!(s.touching(), held);
+}
+
+/// A new primary's first list is a baseline: a screen missing from it or
+/// listed anew changes nothing, one listed with another selection than
+/// before is followed.
+#[test]
+fn the_first_list_of_a_new_primary_follows_only_a_screen_that_changed() {
+    let mut e = signed_in();
+    let mut s = Surface::new(units(1), None);
+    let a = screen("ben", "aaaaaaaaaaaaaaaaaaaaaa", "ui");
+    let b = screen("ben", "cccccccccccccccccccccc", "ui");
+    let first = |s: &mut Surface, e: &mut Engine, list: Value| {
+        s.event(
+            &Event::Selections {
+                list,
+                first: true,
+                stale: false,
+            },
+            e,
+            0,
+        );
+    };
+    selections(&mut s, &mut e, json!([{ "session": a, "element": "ch1" }]));
+    assert_eq!(select_led(&mut s, &e), Some(Led::On));
+    first(&mut s, &mut e, json!([{ "session": b, "element": "pgm" }]));
+    assert_eq!(select_led(&mut s, &e), None, "a missing, b anew");
+    selections(
+        &mut s,
+        &mut e,
+        json!([{ "session": a, "element": "ch1" }, { "session": b, "element": "pgm" }]),
+    );
+    assert_eq!(select_led(&mut s, &e), None);
+    // a moved on while the bridge changed primaries.
+    first(
+        &mut s,
+        &mut e,
+        json!([{ "session": a, "element": "pgm" }, { "session": b, "element": "pgm" }]),
+    );
+    assert_eq!(select_led(&mut s, &e), Some(Led::Off));
+}
+
+/// A promoted standby hands over the list it heard as a standby, so the
+/// next change there is followed: a screen on the promoted replica that
+/// selects ch3 moves the LED there.
+#[test]
+fn a_promoted_standby_hands_over_its_selections() {
+    let ids: Vec<Value> = (1..=3)
+        .map(|i| json!({ "id": format!("ch{i}"), "name": format!("Ch {i}"), "width": 1 }))
+        .collect();
+    let state: serde_json::Map<String, Value> = (1..=3)
+        .map(|i| {
+            (
+                format!("ch{i}"),
+                json!({ "fader": -90, "mute": false, "solo": "off" }),
+            )
+        })
+        .collect();
+    let you = json!({ "principal": "ben", "kind": "console", "connection": "c1" });
+    let on = |m: Value, link, e: &mut Engine, s: &mut Surface| {
+        e.received(link, &m.to_string(), 0);
+        for ev in e.take_events() {
+            s.event(&ev, e, 0);
+        }
+    };
+    let list = |replica: &str, list: Value| json!({ "type": "selections", "replica": { "id": replica, "role": "leader" }, "selections": list });
+    let a = screen("ben", "aaaaaaaaaaaaaaaaaaaaaa", "ui");
+    let b = screen("ben", "cccccccccccccccccccccc", "ui");
+    let mut e = engine(2);
+    let mut s = Surface::new(units(1), None);
+    e.start(0);
+    e.opened(1, 0);
+    let snapshot = json!({ "type": "snapshot", "replica": { "id": "r1", "role": "leader" },
+        "you": you, "epoch": "1", "revision": 5, "shape": { "channels": ids, "buses": [] },
+        "state": { "channels": state, "consoles": [] }, "owners": {} });
+    on(snapshot, 1, &mut e, &mut s);
+    on(
+        list("r1", json!([{ "session": a, "element": "ch1" }])),
+        1,
+        &mut e,
+        &mut s,
+    );
+    e.opened(2, 0);
+    let resume = |role: &str| {
+        json!({ "type": "resume", "replica": { "id": "r2", "role": role }, "you": you,
+            "epoch": "1", "revision": 5, "deltas": [] })
+    };
+    on(resume("follower"), 2, &mut e, &mut s);
+    on(
+        list("r2", json!([{ "session": b, "element": "ch2" }])),
+        2,
+        &mut e,
+        &mut s,
+    );
+    s.render(&e, 0);
+    e.closed(1, 1);
+    for ev in e.take_events() {
+        s.event(&ev, &mut e, 1);
+    }
+    on(resume("leader"), 2, &mut e, &mut s);
+    assert!(s.render(&e, 2).is_empty(), "the promote changes nothing");
+    on(
+        list("r2", json!([{ "session": b, "element": "ch3" }])),
+        2,
+        &mut e,
+        &mut s,
+    );
+    let out = s.render(&e, 3);
+    assert!(
+        out.contains(&(0, mcu::led(Key::Select(2), Led::On))),
+        "{out:02x?}"
+    );
+    assert!(out.contains(&(0, mcu::led(Key::Select(0), Led::Off))));
+}
+
+/// A standby whose replica is behind the old primary's can list an older
+/// selection than the one shown. Handed over on a promote, it stands as
+/// the baseline only: the LED does not step back, and the replica's next
+/// list, once it caught up, changes nothing.
+#[test]
+fn a_standby_behind_hands_over_no_older_selection() {
+    let ids: Vec<Value> = (1..=3)
+        .map(|i| json!({ "id": format!("ch{i}"), "name": format!("Ch {i}"), "width": 1 }))
+        .collect();
+    let state: serde_json::Map<String, Value> = (1..=3)
+        .map(|i| {
+            (
+                format!("ch{i}"),
+                json!({ "fader": -90, "mute": false, "solo": "off" }),
+            )
+        })
+        .collect();
+    let you = json!({ "principal": "ben", "kind": "console", "connection": "c1" });
+    let on = |m: Value, link, e: &mut Engine, s: &mut Surface| {
+        e.received(link, &m.to_string(), 0);
+        for ev in e.take_events() {
+            s.event(&ev, e, 0);
+        }
+    };
+    let at = |replica: &str| json!({ "id": replica, "role": "leader" });
+    let list = |replica: &str, element: &str| {
+        let a = screen("ben", "aaaaaaaaaaaaaaaaaaaaaa", "ui");
+        json!({ "type": "selections", "replica": at(replica),
+            "selections": [{ "session": a, "element": element }] })
+    };
+    let select_leds = |out: &[(usize, Vec<u8>)]| -> Vec<Vec<u8>> {
+        (out.iter())
+            .filter(|(_, m)| m[0] == 0x90 && (24..32).contains(&m[1]))
+            .map(|(_, m)| m.clone())
+            .collect()
+    };
+    let mut e = engine(2);
+    let mut s = Surface::new(units(1), None);
+    e.start(0);
+    e.opened(1, 0);
+    let snapshot = json!({ "type": "snapshot", "replica": at("r1"),
+        "you": you, "epoch": "1", "revision": 5, "shape": { "channels": ids, "buses": [] },
+        "state": { "channels": state, "consoles": [] }, "owners": {} });
+    on(snapshot, 1, &mut e, &mut s);
+    on(list("r1", "ch1"), 1, &mut e, &mut s);
+    e.opened(2, 0);
+    let resume = |revision: u64| {
+        json!({ "type": "resume", "replica": at("r2"), "you": you,
+            "epoch": "1", "revision": revision, "deltas": [] })
+    };
+    on(resume(5), 2, &mut e, &mut s);
+    on(list("r2", "ch1"), 2, &mut e, &mut s);
+    // The screen selects ch3 at revision 6, which r1 applied and r2 not.
+    on(
+        json!({ "type": "delta", "replica": at("r1"), "revision": 6 }),
+        1,
+        &mut e,
+        &mut s,
+    );
+    on(list("r1", "ch3"), 1, &mut e, &mut s);
+    let out = s.render(&e, 0);
+    assert!(out.contains(&(0, mcu::led(Key::Select(2), Led::On))));
+    // r1 goes; r2, still at ch1, is promoted, then catches up.
+    e.closed(1, 1);
+    for ev in e.take_events() {
+        s.event(&ev, &mut e, 1);
+    }
+    assert_eq!(
+        select_leds(&s.render(&e, 1)),
+        Vec::<Vec<u8>>::new(),
+        "no step back"
+    );
+    on(resume(6), 2, &mut e, &mut s);
+    on(list("r2", "ch3"), 2, &mut e, &mut s);
+    assert_eq!(select_leds(&s.render(&e, 2)), Vec::<Vec<u8>>::new());
 }
 
 #[test]
