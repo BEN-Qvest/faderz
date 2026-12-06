@@ -8,17 +8,21 @@
     legs: number;
     scale?: 'left' | 'right' | null;
     label?: string;
+    /** Draw the meter grey: its level is what the element carries once a mute is released. */
+    muted?: boolean;
   }
-  let { group, id, legs, scale = null, label = 'meter' }: Props = $props();
+  let { group, id, legs, scale = null, label = 'meter', muted = false }: Props = $props();
 
   // The view's meter layer draws into this element's box.
   const layer = meterLayer();
   let el: HTMLDivElement | undefined = $state();
   $effect(() => layer.register(el!, { group, id, legs, scale }));
+  // Apart from the registration, which would restart the bars.
+  $effect(() => layer.setMuted(el!, muted));
 </script>
 
 <!-- The meter layer writes aria-valuenow and aria-valuetext about once a second. -->
-<div class="meter" role="meter" aria-label={label} aria-valuemin={-60} aria-valuemax={0} aria-valuenow={-60} aria-valuetext="no signal" data-meter={`${group}/${id}`} bind:this={el}></div>
+<div class="meter" role="meter" aria-label={label} aria-valuemin={-60} aria-valuemax={0} aria-valuenow={-60} aria-valuetext="no signal" data-meter={`${group}/${id}`} data-muted={muted ? 'true' : undefined} bind:this={el}></div>
 
 <style>
   .meter {

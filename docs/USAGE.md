@@ -69,6 +69,16 @@ A channel's meter tap (`meterTap`) is `input`, `preFader` or
 after the delay and before the strip, which runs only while some
 channel's tap is `input`.
 
+At `postFader` the meter reads the channel after its fader and the
+offsets of its VCAs, and leaves out the mute of the channel and of every
+VCA it belongs to: a muted channel reads the level it has once the mute
+is released, which is what comes out then. A fader at or below -90 dB
+reads silence, muted or not. Peak, true peak and momentary loudness all
+follow that gain. The mute still silences the channel's direct out, its
+sends and its bus routes; only its meter reads on. The console draws a
+post-fader meter grey while the channel or a VCA it belongs to is muted.
+`preFader` and `input` read as before, a mute no part of either.
+
 ### Tone channels
 
 A channel whose input is configured `tone` in place of a `flow` plays a

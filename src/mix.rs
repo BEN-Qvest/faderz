@@ -103,6 +103,14 @@ enum Tap {
 
 /// The gain of channel `id` at `tap`, the same on every leg.
 fn channel(state: &Value, id: &str, tap: Tap) -> f64 {
+    gain_at(state, id, tap, true)
+}
+
+/// [`channel`], with or without the mutes of the channel and of its
+/// VCAs. Only a channel meter leaves them out ([`meter_taps`]): what
+/// the meter reads is what the channel carries once the mute is
+/// released. A closed fader is silence either way.
+fn gain_at(state: &Value, id: &str, tap: Tap, with_mutes: bool) -> f64 {
     // Trim, leg trim, polarity and the processing are the input's strip,
     // which runs before the matrix; the input tap is on rows of its own,
     // ahead of it.
@@ -124,7 +132,7 @@ fn channel(state: &Value, id: &str, tap: Tap) -> f64 {
             }
         }
     }
-    if muted || num(&c["fader"]) <= CLOSED_DB {
+    if (muted && with_mutes) || num(&c["fader"]) <= CLOSED_DB {
         return 0.0;
     }
     g *= gain(db.min(MAX_CHANNEL_DB));
@@ -1065,7 +1073,9 @@ pub struct MeterTap {
 /// Each channel's [`MeterTap`]: an input tap reads the engine's meter of
 /// the input before its strip, which [`pre_strip_meters`] switches on, a
 /// pre-fader tap its meter after the strip, and a post-fader tap adds the
-/// fader, mute and VCAs to that.
+/// fader and VCA offsets to that. A post-fader tap leaves out the mute of
+/// the channel and of its VCAs, so a muted channel reads the level it has
+/// on unmute; a closed fader still reads silence.
 pub fn meter_taps(shape: &Shape, state: &Value) -> Vec<MeterTap> {
     let tap = |v: &Value| match v.as_str() {
         Some("input") => Tap::Input,
@@ -1078,7 +1088,7 @@ pub fn meter_taps(shape: &Shape, state: &Value) -> Vec<MeterTap> {
         .map(|c| {
             let tap = tap(&state["channels"][&c.id]["meterTap"]);
             MeterTap {
-                meter: channel(state, &c.id, tap),
+                meter: gain_at(state, &c.id, tap, false),
                 pre_strip: tap == Tap::Input,
             }
         })

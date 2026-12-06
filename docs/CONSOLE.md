@@ -112,6 +112,11 @@ its bank is on.
 
 ## Meters and loudness
 
+A channel's meter at `postFader` is drawn grey while the channel or a VCA
+it belongs to is muted: it reads the level the channel has once the mute
+is released, and the MUTE key shows the mute as before. A pre-fader or
+input meter is not greyed.
+
 Each screen latches true-peak overs and holds the maximum true peak
 from the meter frames it receives, so a screen opened later shows only
 what it measured since. RESET restarts the loudness measurement of an

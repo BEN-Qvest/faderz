@@ -250,7 +250,7 @@ console shows the bridge's controls as `<console> (<user>)`.
 | V-Pot turn | Sets `/channels/<id>/pan/lr` by 0.02 per detent, clockwise to the right, within -1 to 1 and at most 50 per second; nothing while another session holds it |
 | V-Pot push | With ALT held, centres `/channels/<id>/pan/lr`, as Alt+0 on a screen; alone it does nothing |
 | V-Pot ring | The pan from the centre out, 11 LEDs; the centre LED alone only at the exact centre |
-| Strip meter | The channel's highest peak leg as the console's meter draws it: its height on the console's scale on 7 LEDs, sent again with every meter frame as the surface lets it fall, dark once the last frame is 120 ms old and faderz has been heard from since then ([Connection](#connection)), or past the last channel |
+| Strip meter | The channel's highest peak leg as the console's meter draws it: its height on the console's scale on 7 LEDs, sent again with every meter frame as the surface lets it fall, dark once the last frame is 120 ms old and faderz has been heard from since then ([Connection](#connection)), or past the last channel. At a `postFader` tap a muted channel's meter reads on at its fader ([USAGE.md](USAGE.md#direct-outs-and-meter-taps)), so its strip meter lights while MUTE does, and is not greyed |
 | CLIP | On while that peak is above -1 dBFS, close to clipping; sent on crossing that either way, before the level. While it is on, the level sent is 14, the overload, in place of a bar |
 | REC | No action, unless `keys` binds it to a duck group |
 | F1 to F8 (X-Touch) | The shape's duck groups in order, or what `keys` binds (below) |

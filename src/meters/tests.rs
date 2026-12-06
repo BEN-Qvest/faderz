@@ -482,3 +482,38 @@ fn the_loudness_flags_follow_the_measurement_not_its_gaps() {
     assert_eq!(flags(&m(0, 1, 10)), 1, "a slice lost");
     assert_eq!(flags(&OutputMeters::default()), 0, "nothing measured");
 }
+
+/// A muted channel at a post-fader tap reads its peak, true peak and
+/// momentary loudness at the gain it has on unmute, the loudness by the
+/// gain squared; a closed fader reads silence.
+#[test]
+fn a_muted_post_fader_channel_reads_its_unmuted_level() {
+    let shape = Shape::parse(&small()).unwrap();
+    let layout = Layout::of(&shape);
+    let mut state = shape.initial_state();
+    state["channels"]["ch1"]["meterTap"] = serde_json::json!("postFader");
+    state["channels"]["ch1"]["fader"] = serde_json::json!(-6);
+    state["channels"]["ch1"]["mute"] = serde_json::json!(true);
+    let ch1 = input_tp(vec![0.5], vec![1.0], Some(-20.0));
+    let rest = InputMeters::default();
+    let none = OutputMeters::default();
+    let read = |state: &Value| {
+        let taps = crate::mix::meter_taps(&shape, state);
+        let r = Readings {
+            outputs: vec![&none],
+            meters: vec![&none; 4],
+            inputs: vec![&ch1, &rest, &rest],
+            pre_strip: vec![None; 3],
+            ducks: &[],
+            taps: &taps,
+        };
+        let f = layout.frame("r1", 0, &r);
+        let v = |i: usize| i16::from_le_bytes([f[14 + 2 * i], f[15 + 2 * i]]);
+        [v(0), v(1), v(2)]
+    };
+    // Peak 0.5 (-6.02 dBFS), true peak 1.0 (0 dBTP) and -20 LUFS, each
+    // moved by the fader's -6 dB.
+    assert_eq!(read(&state), [-1202, -600, -2600]);
+    state["channels"]["ch1"]["fader"] = serde_json::json!(-90);
+    assert_eq!(read(&state), [FLOOR, FLOOR, FLOOR]);
+}

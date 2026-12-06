@@ -24,12 +24,17 @@ let frames: FrameRequestCallback[] = [];
 const layers: MeterLayer[] = [];
 let visibility: ((entries: Array<{ target: Element; isIntersecting: boolean }>) => void) | null = null;
 const fills: Box[] = [];
+/** fillStyle of each fill, in step with `fills`. */
+const styles: string[] = [];
 /** Clip rectangles of the meters a scroller cuts. */
 const clips: Box[] = [];
 
 beforeEach(() => {
   fills.length = 0;
+  styles.length = 0;
   clips.length = 0;
+  document.documentElement.style.setProperty('--meter-loud', '#00f');
+  document.documentElement.style.setProperty('--text-dim', '#888');
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
   vi.stubGlobal(
     'IntersectionObserver',
@@ -66,7 +71,10 @@ function frame(now: number): void {
 
 function context(): CanvasRenderingContext2D {
   const ctx: Record<string, unknown> = {
-    fillRect: (x: number, y: number, w: number, h: number) => fills.push({ x, y, w, h }),
+    fillRect: (x: number, y: number, w: number, h: number) => {
+      fills.push({ x, y, w, h });
+      styles.push(String(ctx.fillStyle));
+    },
     fillText() {},
     clearRect() {},
     setTransform() {},
@@ -105,6 +113,26 @@ function view() {
 function inside(w: number, h: number): boolean {
   return fills.every((f) => f.x >= 0 && f.y >= 0 && f.x + f.w <= w && f.y + f.h <= h);
 }
+
+describe('muted meter', () => {
+  it('draws the loudness target in the label grey while muted, and in its colour again once released', () => {
+    const { host, layer, meter } = view();
+    const a = meter(host, { x: 60, y: 320, w: 30, h: 580 }, 'ch1');
+    visibility!([{ target: a, isIntersecting: true }]);
+    // The target line is the one 1 px fill of a channel's loudness bar.
+    const target = () => styles[fills.findIndex((f) => f.h === 1)];
+    frame(16);
+    expect(target()).toBe('#00f');
+    layer.setMuted(a, true);
+    fills.length = styles.length = 0;
+    frame(32);
+    expect(target()).toBe('#888');
+    layer.setMuted(a, false);
+    fills.length = styles.length = 0;
+    frame(48);
+    expect(target()).toBe('#00f');
+  });
+});
 
 describe('meter layer canvas', () => {
   it('covers the visible meters only, not the whole view', () => {

@@ -407,11 +407,12 @@ export class ReplicaMeters {
       const comp = st.comp.enabled ? 20 * Math.log10(1 - st.comp.mix / 100 + (st.comp.mix / 100) * 10 ** ((st.comp.makeup - 2) / 20)) : 0;
       const legs = input.map((l, i) => l + st.trim + (st.legTrim[i] ?? 0) + comp);
       channelLevels.set(c.id, legs);
-      const fader = st.mute || vcaMuted(c.id) ? SILENCE : effectiveGainDb(st.fader, vcaOffsets(c.id));
+      // A post-fader meter leaves the mutes out: it reads what the channel carries on unmute.
+      const meterFader = effectiveGainDb(st.fader, vcaOffsets(c.id));
       // The input tap reads the input before trim and the compressor.
-      const closed = st.meterTap === 'postFader' && fader <= SILENCE;
+      const closed = st.meterTap === 'postFader' && meterFader <= SILENCE;
       const tapped =
-        st.meterTap === 'input' ? input : st.meterTap === 'postFader' ? legs.map((l) => (closed ? SILENCE : l + fader)) : legs;
+        st.meterTap === 'input' ? input : st.meterTap === 'postFader' ? legs.map((l) => (closed ? SILENCE : l + meterFader)) : legs;
       channels.push({
         peak: tapped.map((l) => r1(l + 9 + Math.random() * 3 + jitter())),
         truePeak: tapped.map((l) => r1(l + 9.5 + Math.random() * 3 + jitter())),

@@ -3159,7 +3159,7 @@
       "maxItems": 8
     },
     "ChannelMeter": {
-      "description": "Input channel metering. peak is the sample peak and momentary the BS.1770-5 momentary loudness (K-weighted, 400 ms window, LFE excluded, in LUFS) at the channel meterTap, as is truePeak (4x oversampling, dBTP), on every channel whether or not it has a direct out. momentary is null until 400 ms of audio have been measured.",
+      "description": "Input channel metering. peak is the sample peak and momentary the BS.1770-5 momentary loudness (K-weighted, 400 ms window, LFE excluded, in LUFS) at the channel meterTap, as is truePeak (4x oversampling, dBTP), on every channel whether or not it has a direct out. At postFader the reading follows the fader and VCA offsets and not the mute of the channel or its VCAs, so a muted channel reads the level it has on unmute; a closed fader reads silence. momentary is null until 400 ms of audio have been measured.",
       "type": "object",
       "required": [
         "peak",

@@ -65,6 +65,8 @@ interface Slot {
   clip: Rect | null;
   /** In the viewport, by an IntersectionObserver: only these are measured and drawn. */
   visible: boolean;
+  /** Drawn grey: the level is what the channel carries once its mute is released. */
+  muted: boolean;
 }
 
 interface Colors {
@@ -174,6 +176,7 @@ export class MeterLayer {
       rect: { x: 0, y: 0, w: 0, h: 0 },
       clip: null,
       visible: false,
+      muted: false,
     });
     this.ro.observe(el);
     this.io.observe(el);
@@ -184,6 +187,14 @@ export class MeterLayer {
       this.io.unobserve(el);
       this.relayout();
     };
+  }
+
+  /** Draws the meter of `el` in grey, or in its zone colours again. */
+  setMuted(el: HTMLElement, muted: boolean): void {
+    const s = this.slots.get(el);
+    if (!s || s.muted === muted) return;
+    s.muted = muted;
+    this.relayout();
   }
 
   destroy(): void {
@@ -400,7 +411,10 @@ export class MeterLayer {
 
   private drawMeter(s: Slot): void {
     const ctx = this.ctx!;
-    const colors = this.colors;
+    // A muted meter keeps its well, marks and labels and draws every bar,
+    // hold, lamp and target in the label grey.
+    const grey = this.colors.text;
+    const colors = s.muted ? { ...this.colors, low: grey, mid: grey, high: grey, loud: grey, tp: grey } : this.colors;
     const { x: x0, y: top, w, h: full } = s.rect;
     const { legs, scale } = s.spec;
     // The over lamp takes the top of the box; the scale runs below it.
