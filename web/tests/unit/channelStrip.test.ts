@@ -7,7 +7,7 @@ import type { ToWorker } from '../../src/lib/sync/messages';
 import { exampleShape, initialState } from '../../dev/mock/shape';
 
 // The strip's meter draws on a view's meter layer; none is needed here.
-vi.mock('../../src/lib/meters/layer', () => ({ meterLayer: () => ({ register: () => () => {} }) }));
+vi.mock('../../src/lib/meters/layer', () => ({ meterLayer: () => ({ register: () => () => {}, setMuted: (el: HTMLElement, muted: boolean) => el.dataset.layerMuted = String(muted) }) }));
 
 const TAP = '/channels/ch1/meterTap';
 const LIVE = { ...INITIAL_STATUS, link: 'Live' as const };
@@ -64,6 +64,39 @@ describe('channel strip meter tap key', () => {
     flushSync();
     expect(sets()).toEqual([]);
     expect(shown()).toBe('POST');
+    unmount(c);
+  });
+});
+
+describe('channel strip meter while muted', () => {
+  const greyed = (target: HTMLElement) => target.querySelector<HTMLElement>('[role="meter"]')!;
+
+  it('greys a post-fader meter for a channel mute and for a VCA mute alike, and not otherwise', () => {
+    const { s, c, target } = strip();
+    const state = (changes: Array<[string, unknown]>) => {
+      s.apply({ type: 'patch', input: 0, changes, owners: [] });
+      flushSync();
+    };
+    expect(greyed(target).dataset.muted).toBeUndefined();
+    state([['/channels/ch1/mute', true]]);
+    expect(greyed(target).dataset.muted).toBe('true');
+    expect(greyed(target).dataset.layerMuted).toBe('true');
+    expect(greyed(target).getAttribute('aria-label')).toBe('Pres 1 meter, post-fader, muted');
+    // The MUTE key keeps its look: filled for the channel's own mute.
+    const mute = target.querySelector('[data-path="/channels/ch1/mute"]')!;
+    expect(mute.getAttribute('aria-pressed')).toBe('true');
+    expect(mute.classList.contains('vca-muted')).toBe(false);
+    state([['/channels/ch1/mute', false]]);
+    expect(greyed(target).dataset.muted).toBeUndefined();
+    state([['/vcas/vca1/mute', true]]);
+    expect(greyed(target).dataset.muted).toBe('true');
+    expect(mute.getAttribute('aria-pressed')).toBe('false');
+    expect(mute.classList.contains('vca-muted')).toBe(true);
+    // Pre-fader, the meter never went silent: nothing to grey.
+    state([[TAP, 'preFader']]);
+    expect(greyed(target).dataset.muted).toBeUndefined();
+    state([[TAP, 'postFader'], ['/vcas/vca1/mute', false]]);
+    expect(greyed(target).dataset.muted).toBeUndefined();
     unmount(c);
   });
 });

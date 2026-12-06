@@ -417,8 +417,8 @@ fn a_bus_no_output_carries_has_its_own_columns() {
 }
 
 /// A pre-fader meter tap reads the channel after its strip as it is,
-/// a post-fader one adds fader, mute and VCAs, and an input tap reads
-/// the meter before the strip, whatever the fader.
+/// a post-fader one adds fader and VCAs, but not the mute, and an input
+/// tap reads the meter before the strip, whatever the fader.
 #[test]
 fn a_post_fader_meter_tap_follows_the_fader() {
     let shape = shape();
@@ -435,13 +435,68 @@ fn a_post_fader_meter_tap_follows_the_fader() {
         meter,
         pre_strip: false,
     };
-    assert_eq!(t, [tap(1.0), tap(gain(-6.0)), tap(0.0)]);
+    // st1 is muted, which a post-fader meter reads through.
+    assert_eq!(t, [tap(1.0), tap(gain(-6.0)), tap(1.0)]);
     s["channels"]["ch2"]["meterTap"] = json!("input");
     let input = MeterTap {
         meter: 1.0,
         pre_strip: true,
     };
     assert_eq!(meter_taps(&shape, &s)[1], input);
+}
+
+/// A post-fader meter tap leaves out the mutes of the channel and of its
+/// VCAs: a muted channel reads fader times VCA offset, the level it has
+/// on unmute. A closed fader reads silence, and the other taps are as
+/// they were.
+#[test]
+fn a_muted_channel_at_a_post_fader_tap_reads_what_unmute_gives() {
+    let shape = shape();
+    let mut s = shape.initial_state();
+    s["channels"]["ch1"]["fader"] = json!(-6);
+    s["channels"]["ch1"]["meterTap"] = json!("postFader");
+    s["vcas"]["vca1"]["members"] = json!(["ch1"]);
+    s["vcas"]["vca1"]["offset"] = json!(2);
+    let live = gain(-6.0 + 2.0);
+    assert_eq!(meter_taps(&shape, &s)[0].meter, live);
+    s["channels"]["ch1"]["mute"] = json!(true);
+    assert_eq!(meter_taps(&shape, &s)[0].meter, live);
+    s["channels"]["ch1"]["mute"] = json!(false);
+    s["vcas"]["vca1"]["mute"] = json!(true);
+    assert_eq!(meter_taps(&shape, &s)[0].meter, live);
+    s["channels"]["ch1"]["mute"] = json!(true);
+    assert_eq!(meter_taps(&shape, &s)[0].meter, live);
+    s["channels"]["ch1"]["fader"] = json!(CLOSED_DB);
+    assert_eq!(meter_taps(&shape, &s)[0].meter, 0.0);
+    // Pre-fader and input read as they did, the mute no part of them.
+    s["channels"]["ch1"]["fader"] = json!(-6);
+    s["channels"]["ch1"]["meterTap"] = json!("preFader");
+    assert_eq!(meter_taps(&shape, &s)[0].meter, 1.0);
+    s["channels"]["ch1"]["meterTap"] = json!("input");
+    assert_eq!(meter_taps(&shape, &s)[0].meter, 1.0);
+}
+
+/// Only the meter leaves the mute out: a muted channel's direct out and
+/// bus gain stay silent, at a post-fader meter tap as at any other.
+#[test]
+fn a_muted_channel_still_mutes_its_direct_out_and_bus_gain() {
+    let shape = shape();
+    let mut s = shape.initial_state();
+    s["channels"]["ch1"]["fader"] = json!(0);
+    s["channels"]["ch1"]["meterTap"] = json!("postFader");
+    s["channels"]["ch1"]["directOut"]["tap"] = json!("postFader");
+    let open = matrix(&shape, &s);
+    assert!(open[0][0] > 0.0 && open[0][7] > 0.0);
+    for vca in [false, true] {
+        s["channels"]["ch1"]["mute"] = json!(!vca);
+        s["vcas"]["vca1"]["members"] = json!(["ch1"]);
+        s["vcas"]["vca1"]["mute"] = json!(vca);
+        let m = matrix(&shape, &s);
+        assert_eq!(m[0][0], 0.0, "bus, vca {vca}");
+        assert_eq!(m[0][1], 0.0, "bus, vca {vca}");
+        assert_eq!(m[0][7], 0.0, "direct out, vca {vca}");
+        assert_eq!(meter_taps(&shape, &s)[0].meter, 1.0);
+    }
 }
 
 #[test]

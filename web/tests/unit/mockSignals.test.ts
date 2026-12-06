@@ -245,3 +245,29 @@ describe('mock monitor meter', () => {
     expect(top(meters.frame(state, sources).monitor[0]!.peak)).toBeGreaterThan(-20);
   });
 });
+
+describe('mock post-fader channel meter', () => {
+  it('reads through a channel or VCA mute at the fader and VCA gain, and reads silence at a closed fader', () => {
+    const shape = exampleShape();
+    const state = initialState(shape);
+    const sources = new SourceModel(shape);
+    sources.levels.set('ch1', [-20]);
+    const meters = new ReplicaMeters(shape);
+    const ch = state.channels['ch1']!;
+    ch.meterTap = 'postFader';
+    ch.trim = 0;
+    ch.comp.enabled = false;
+    ch.fader = -10;
+    state.vcas['vca1']!.offset = 0;
+    const peak = () => meters.frame(state, sources).channels[0]!.peak[0]!;
+    // The peak carries a few dB of random headroom and jitter: judge it against -60 dBFS.
+    expect(peak()).toBeGreaterThan(-60);
+    ch.mute = true;
+    expect(peak()).toBeGreaterThan(-60);
+    ch.mute = false;
+    state.vcas['vca1']!.mute = true;
+    expect(peak()).toBeGreaterThan(-60);
+    ch.fader = -90;
+    expect(peak()).toBeLessThan(-60);
+  });
+});

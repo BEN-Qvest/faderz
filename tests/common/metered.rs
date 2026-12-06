@@ -68,8 +68,9 @@ pub fn pre_strip_runs(status: &samplez::Status, step: &Step) -> bool {
 /// threshold again, the key channel's true peak following its fader;
 /// then the correlations of the tone on both legs; then the tone trimmed,
 /// read at its pre-fader and at its input meter tap and at its pre-fader
-/// tap again; then the tone muted at its post-fader tap, which reads
-/// silence in its loudness too. Only a channel at the input tap has its
+/// tap again; then the tone muted at its post-fader tap, which reads on
+/// at its fader, loudness too, and with its fader closed reads silence.
+/// Only a channel at the input tap has its
 /// pre-strip meter on.
 pub fn steps() -> Vec<Step> {
     let shape = Shape::parse(&shape()).unwrap();
@@ -214,8 +215,8 @@ pub fn steps() -> Vec<Step> {
         },
         // The same tone on both legs of the mix-minus correlates fully;
         // the bus inverts its right leg, which the mix-minus, before the
-        // bus master, does not take. The constant's closed post-fader tap
-        // reads silence on its true peak too.
+        // bus master, does not take. The muted constant's post-fader tap
+        // reads on at its open fader.
         Step {
             what: "the tone centred and the bus's right leg inverted",
             resets: &[],
@@ -228,7 +229,7 @@ pub fn steps() -> Vec<Step> {
             values: vec![
                 (at("pgm") + 12, -100, 1),
                 (at("mm1") + 12, 100, 1),
-                (at("dc") + 1, FLOOR, 0),
+                true_peak("dc", dc),
             ],
         },
         // The trim is the strip's: the pre-fader tap reads it, the input
@@ -257,8 +258,8 @@ pub fn steps() -> Vec<Step> {
             changes: vec![("/channels/tone/meterTap", json!("preFader"))],
             values: channel("tone", tone - 6.0),
         },
-        // A closed post-fader tap passes nothing: the measured tone's
-        // peak, true peak and momentary loudness all read silence.
+        // A post-fader tap leaves the mute out: the muted tone reads its
+        // peak, true peak and momentary loudness at its fader.
         Step {
             what: "the tone muted at its post-fader meter tap",
             resets: &[],
@@ -266,7 +267,17 @@ pub fn steps() -> Vec<Step> {
             changes: vec![
                 ("/channels/tone/meterTap", json!("postFader")),
                 ("/channels/tone/mute", json!(true)),
+                ("/channels/tone/fader", json!(-4)),
             ],
+            values: channel("tone", tone - 10.0),
+        },
+        // A closed post-fader tap passes nothing: the measured tone's
+        // peak, true peak and momentary loudness all read silence.
+        Step {
+            what: "the muted tone with its fader closed at its post-fader meter tap",
+            resets: &[],
+            pre_strip: &[],
+            changes: vec![("/channels/tone/fader", json!(-90))],
             values: vec![
                 (at("tone"), FLOOR, 0),
                 (at("tone") + 1, FLOOR, 0),

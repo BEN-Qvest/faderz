@@ -60,6 +60,8 @@
     (mixer.shape?.vcas ?? []).filter((v) => mixer.state!.vcas[v.id]?.members.includes(channel.id)),
   );
   const vcaMuted = $derived(vcas.some((v) => mixer.state!.vcas[v.id]!.mute));
+  /** A post-fader meter reads on through a mute: grey, the level it has on unmute. */
+  const meterMuted = $derived(meterTap === 'postFader' && (mute || vcaMuted));
   const effective = $derived(effectiveGainDb(fader, vcas.map((v) => mixer.state!.vcas[v.id]!.offset)));
   const vcaText = $derived(
     vcas.length === 0
@@ -257,7 +259,7 @@
   <div class="fm">
     <Fader path={levelPath} label={sendsTo ? `${channel.name} send to ${sendsTo.name}` : `${channel.name} fader`} tint={st.color === 'none' ? undefined : 'var(--strip-color)'} />
     <div class="meter">
-      <Meter group="channels" id={channel.id} legs={channel.width} scale="right" label={`${channel.name} meter, ${TAP_LABEL[meterTap]}`} />
+      <Meter group="channels" id={channel.id} legs={channel.width} scale="right" label={`${channel.name} meter, ${TAP_LABEL[meterTap]}${meterMuted ? ', muted' : ''}`} muted={meterMuted} />
       <!-- The meter tap, in the meter's bottom padding, and over it a key
            that flips the meter between pre- and post-fader. Input is set
            in the processing panel; from there a press goes to post-fader.
