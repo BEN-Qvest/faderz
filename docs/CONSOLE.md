@@ -114,7 +114,7 @@ its bank is on.
 
 A channel's meter at `postFader` is drawn grey while the channel or a VCA
 it belongs to is muted: it reads the level the channel has once the mute
-is released, and the MUTE key shows the mute as before. A pre-fader or
+is released, and the MUTE key shows the mute. A pre-fader or
 input meter is not greyed.
 
 Each screen latches true-peak overs and holds the maximum true peak

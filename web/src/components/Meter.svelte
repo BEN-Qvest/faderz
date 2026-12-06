@@ -17,8 +17,13 @@
   const layer = meterLayer();
   let el: HTMLDivElement | undefined = $state();
   $effect(() => layer.register(el!, { group, id, legs, scale }));
-  // Apart from the registration, which would restart the bars.
-  $effect(() => layer.setMuted(el!, muted));
+  // Apart from the registration, which a change of muted would restart.
+  // A new registration replaces the slot and its grey, so this reruns
+  // with it.
+  $effect(() => {
+    void [group, id, legs, scale];
+    layer.setMuted(el!, muted);
+  });
 </script>
 
 <!-- The meter layer writes aria-valuenow and aria-valuetext about once a second. -->

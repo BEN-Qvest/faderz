@@ -259,7 +259,7 @@ pub fn steps() -> Vec<Step> {
             values: channel("tone", tone - 6.0),
         },
         // A post-fader tap leaves the mute out: the muted tone reads its
-        // peak, true peak and momentary loudness at its open fader.
+        // peak, true peak and momentary loudness at its fader.
         Step {
             what: "the tone muted at its post-fader meter tap",
             resets: &[],
@@ -267,8 +267,9 @@ pub fn steps() -> Vec<Step> {
             changes: vec![
                 ("/channels/tone/meterTap", json!("postFader")),
                 ("/channels/tone/mute", json!(true)),
+                ("/channels/tone/fader", json!(-4)),
             ],
-            values: channel("tone", tone - 6.0),
+            values: channel("tone", tone - 10.0),
         },
         // A closed post-fader tap passes nothing: the measured tone's
         // peak, true peak and momentary loudness all read silence.

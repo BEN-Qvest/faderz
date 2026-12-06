@@ -438,8 +438,8 @@ impl Audio {
     /// Keeps the meter taps and the loudness resets on a set's replicated
     /// state. A set's engine follows the log through samplez-replica and
     /// [`Audio::follow`] does not run, so nothing else updates them:
-    /// without this every post-fader meter stays at the fader, mute and
-    /// VCA gains the replica started with. Notes where each reset the
+    /// without this every post-fader meter stays at the fader and VCA
+    /// gains the replica started with. Notes where each reset the
     /// state machine derived starts its measurement: the last record that
     /// resets a meter, a restamp's after the entry it moved. Wakes on each
     /// applied revision, and every second besides, so a revision a rebuild

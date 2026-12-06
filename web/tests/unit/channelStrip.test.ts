@@ -81,6 +81,7 @@ describe('channel strip meter while muted', () => {
     state([['/channels/ch1/mute', true]]);
     expect(greyed(target).dataset.muted).toBe('true');
     expect(greyed(target).dataset.layerMuted).toBe('true');
+    expect(greyed(target).getAttribute('aria-label')).toBe('Pres 1 meter, post-fader, muted');
     // The MUTE key keeps its look: filled for the channel's own mute.
     const mute = target.querySelector('[data-path="/channels/ch1/mute"]')!;
     expect(mute.getAttribute('aria-pressed')).toBe('true');

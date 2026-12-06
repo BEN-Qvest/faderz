@@ -259,7 +259,7 @@
   <div class="fm">
     <Fader path={levelPath} label={sendsTo ? `${channel.name} send to ${sendsTo.name}` : `${channel.name} fader`} tint={st.color === 'none' ? undefined : 'var(--strip-color)'} />
     <div class="meter">
-      <Meter group="channels" id={channel.id} legs={channel.width} scale="right" label={`${channel.name} meter, ${TAP_LABEL[meterTap]}`} muted={meterMuted} />
+      <Meter group="channels" id={channel.id} legs={channel.width} scale="right" label={`${channel.name} meter, ${TAP_LABEL[meterTap]}${meterMuted ? ', muted' : ''}`} muted={meterMuted} />
       <!-- The meter tap, in the meter's bottom padding, and over it a key
            that flips the meter between pre- and post-fader. Input is set
            in the processing panel; from there a press goes to post-fader.

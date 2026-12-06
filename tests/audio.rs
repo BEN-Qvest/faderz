@@ -485,10 +485,17 @@ async fn the_mix_reaches_the_output_flows_and_the_meters() {
     })
     .await;
     // At a post-fader tap the muted channel reads what it has on unmute,
-    // at its open fader, its loudness too; a closed fader reads silence.
-    patch(&server, &[("/channels/ch1/meterTap", json!("postFader"))]).await;
+    // at its fader, its loudness too; a closed fader reads silence.
+    patch(
+        &server,
+        &[
+            ("/channels/ch1/meterTap", json!("postFader")),
+            ("/channels/ch1/fader", json!(-4)),
+        ],
+    )
+    .await;
     meters_until(&server, "ch1 muted at its post-fader tap", |v| {
-        near(v[CH1_PEAK], -602) && v[CH1_MOMENTARY] != i16::MIN && v[CH1_MOMENTARY] != FLOOR
+        near(v[CH1_PEAK], -1002) && v[CH1_MOMENTARY] != i16::MIN && v[CH1_MOMENTARY] != FLOOR
     })
     .await;
     patch(&server, &[("/channels/ch1/fader", json!(-90))]).await;
