@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.12](https://github.com/danielclasen/faderz/compare/v0.7.11...v0.7.12) (2026-12-06)
+
+
+### Features
+
+* **meters:** read a muted channel's post-fader level on its meter ([#233](https://github.com/danielclasen/faderz/issues/233)) ([6be10c5](https://github.com/danielclasen/faderz/commit/6be10c536809800340ad140a24f3ceb7c90c2c1c))
+
 ## [0.7.11](https://github.com/danielclasen/faderz/compare/v0.7.10...v0.7.11) (2026-12-05)
 
 
