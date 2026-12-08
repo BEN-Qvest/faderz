@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MeterLayer } from '../../src/lib/meters/layer';
+import { deriveMeterLayout } from '../../src/lib/contract/meterFrame';
 import { MeterStore } from '../../src/lib/meters/store';
+import { exampleShape } from '../../dev/mock/shape';
 
 interface Box {
   x: number;
@@ -163,26 +165,60 @@ describe('meter listening in PFL', () => {
 });
 
 describe('meter bars on a PFL change', () => {
-  const slotOf = (layer: MeterLayer, el: HTMLElement) =>
-    (layer as unknown as { slots: Map<HTMLElement, { peak: Array<{ bar: number; hold: number }>; tp: Array<{ bar: number; hold: number }>; loud: { bar: number } }> }).slots.get(el)!;
+  const shape = exampleShape();
+  const layout = deriveMeterLayout(shape);
+  const level = (db: number) => new Float32Array(layout.valueCount).fill(db);
+  const barOf = (layer: MeterLayer, el: HTMLElement) =>
+    (layer as unknown as { slots: Map<HTMLElement, { peak: Array<{ bar: number }> }> }).slots.get(el)!.peak[0]!.bar;
 
-  it('drop to the floor when PFL switches on or off, so the next reading is drawn at once, and stay when only the mute changes', () => {
+  /** A layer fed by `store`, with one visible channel meter ch1. */
+  function fed() {
     const { host, layer, meter } = view();
+    const store = (layer as unknown as { meters: MeterStore }).meters;
+    store.setShape(shape);
     const a = meter(host, { x: 60, y: 320, w: 30, h: 580 }, 'ch1');
-    const s = slotOf(layer, a);
-    const set = () => {
-      s.peak[0]!.bar = s.peak[0]!.hold = -6;
-      s.tp[0]!.bar = s.tp[0]!.hold = -5;
-      s.loud.bar = -20;
-    };
-    set();
-    layer.setTint(a, { muted: true, listening: false });
-    expect([s.peak[0]!.bar, s.peak[0]!.hold, s.tp[0]!.bar, s.loud.bar]).toEqual([-6, -6, -5, -20]);
-    layer.setTint(a, { muted: true, listening: true });
-    expect([s.peak[0]!.bar, s.peak[0]!.hold, s.tp[0]!.bar, s.tp[0]!.hold, s.loud.bar]).toEqual([-60, -60, -60, -60, -60]);
-    set();
+    visibility!([{ target: a, isIntersecting: true }]);
+    return { layer, store, a };
+  }
+
+  it('jump to the new level when PFL switches, also after frames of the old level arrived late', () => {
+    const { layer, store, a } = fed();
+    store.ingest('r1', level(-6), 10);
+    frame(20);
+    expect(barOf(layer, a)).toBe(-6);
+    layer.setTint(a, { muted: false, listening: true });
+    // Frames from before the engine applied the new tap: the bar shows them as they are.
+    store.ingest('r1', level(-6), 40);
+    frame(50);
+    expect(barOf(layer, a)).toBe(-6);
+    // The first frame at the new, lower level: no slide down from the old one.
+    store.ingest('r1', level(-30), 80);
+    frame(90);
+    expect(barOf(layer, a)).toBe(-30);
+    // The same on switching PFL off, to a higher level.
     layer.setTint(a, { muted: false, listening: false });
-    expect([s.peak[0]!.bar, s.tp[0]!.hold, s.loud.bar]).toEqual([-60, -60, -60]);
+    store.ingest('r1', level(-30), 120);
+    frame(130);
+    store.ingest('r1', level(-6), 160);
+    frame(170);
+    expect(barOf(layer, a)).toBe(-6);
+  });
+
+  it('fall at the display ballistics again once the snap window has passed, and on a mute change', () => {
+    const { layer, store, a } = fed();
+    store.ingest('r1', level(-6), 10);
+    frame(20);
+    layer.setTint(a, { muted: true, listening: false });
+    store.ingest('r1', level(-30), 40);
+    frame(60);
+    expect(barOf(layer, a)).toBeGreaterThan(-8);
+    layer.setTint(a, { muted: true, listening: true });
+    frame(70);
+    store.ingest('r1', level(-6), 80);
+    frame(90);
+    store.ingest('r1', level(-30), 1000);
+    frame(1010);
+    expect(barOf(layer, a)).toBeGreaterThan(-30);
   });
 });
 

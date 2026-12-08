@@ -12,6 +12,13 @@ import { onAnimationFrame, type MeterGroup, type MeterStore } from './store';
 import { slotKey } from './flat';
 
 export const STALE_MS = 500;
+/**
+ * After a PFL change the meter frames still carry the old level for the
+ * round trip of the command and one meter window (100 ms), and name no
+ * revision. The bars follow the readings without ballistics for this long,
+ * so they show the old level as measured, then jump to the new one.
+ */
+const SNAP_MS = 500;
 /** Period of the meters' accessible values, ms. */
 const ARIA_MS = 1000;
 /** Meter colour boundaries, dBFS (State.metering.zones). */
@@ -69,6 +76,10 @@ interface Slot {
   muted: boolean;
   /** Drawn in the PFL colour: the level is what the channel's PFL listen plays, before its fader. */
   listening: boolean;
+  /** A PFL change is pending for the next step, which opens the snap window. */
+  snapPending: boolean;
+  /** Until this frame time (ms) the bars follow the readings without ballistics. */
+  snapUntil: number;
 }
 
 interface Colors {
@@ -181,6 +192,8 @@ export class MeterLayer {
       visible: false,
       muted: false,
       listening: false,
+      snapPending: false,
+      snapUntil: 0,
     });
     this.ro.observe(el);
     this.io.observe(el);
@@ -197,9 +210,7 @@ export class MeterLayer {
   setTint(el: HTMLElement, tint: { muted: boolean; listening: boolean }): void {
     const s = this.slots.get(el);
     if (!s || (s.muted === tint.muted && s.listening === tint.listening)) return;
-    // The reading changes to another level at once: the bars jump to it
-    // instead of falling from the old one.
-    if (s.listening !== tint.listening) for (const l of [...s.peak, ...s.tp, ...s.rms, ...(s.loud ? [s.loud] : [])]) Object.assign(l, newLeg());
+    if (s.listening !== tint.listening) s.snapPending = true;
     s.muted = tint.muted;
     s.listening = tint.listening;
     this.relayout();
@@ -382,15 +393,20 @@ export class MeterLayer {
 
   private step(s: Slot, fresh: boolean, since: number, now: number, dt: number): void {
     const { group, id } = s.spec;
+    if (s.snapPending) {
+      s.snapPending = false;
+      s.snapUntil = now + SNAP_MS;
+    }
+    const snap = now < s.snapUntil;
     const reading = fresh ? this.meters.get(group, id) : undefined;
     const peak = fresh && this.meters.maxSince(group, id, 'peak', since, this.peakIn);
     const tp = fresh && this.meters.maxSince(group, id, 'truePeak', since, this.tpIn);
     for (let i = 0; i < s.spec.legs; i++) {
-      stepLeg(s.peak[i]!, peak ? this.peakIn[i]! : METER_FLOOR_DB, now, dt);
-      stepLeg(s.tp[i]!, tp ? this.tpIn[i]! : METER_FLOOR_DB, now, dt);
-      if (s.rms[i]) stepLeg(s.rms[i]!, reading?.rms?.[i] ?? METER_FLOOR_DB, now, dt);
+      stepLeg(s.peak[i]!, peak ? this.peakIn[i]! : METER_FLOOR_DB, now, dt, snap && peak);
+      stepLeg(s.tp[i]!, tp ? this.tpIn[i]! : METER_FLOOR_DB, now, dt, snap && tp);
+      if (s.rms[i]) stepLeg(s.rms[i]!, reading?.rms?.[i] ?? METER_FLOOR_DB, now, dt, snap && !!reading);
     }
-    if (s.loud) stepLeg(s.loud, reading?.momentary ?? METER_FLOOR_DB, now, dt);
+    if (s.loud) stepLeg(s.loud, reading?.momentary ?? METER_FLOOR_DB, now, dt, snap && !!reading);
   }
 
   private draw(): void {

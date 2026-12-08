@@ -55,9 +55,15 @@ export function newLeg(): LegBallistics {
  * Advance one meter leg to time `now` (ms) given the latest frame value.
  * The bar rises instantly and falls at BAR_FALL_DB_PER_S; the hold marker
  * keeps the highest value for PEAK_HOLD_MS, then falls at HOLD_FALL_DB_PER_S.
+ * With `snap` the bar and the marker follow the input in both directions.
  */
-export function stepLeg(leg: LegBallistics, input: number, now: number, dtMs: number): void {
+export function stepLeg(leg: LegBallistics, input: number, now: number, dtMs: number, snap = false): void {
   const value = Math.max(input, METER_FLOOR_DB);
+  if (snap) {
+    leg.bar = leg.hold = value;
+    leg.holdSince = now;
+    return;
+  }
   const fallen = leg.bar - (BAR_FALL_DB_PER_S * dtMs) / 1000;
   leg.bar = Math.max(value, fallen, METER_FLOOR_DB);
   if (value >= leg.hold) {

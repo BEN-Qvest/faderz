@@ -121,8 +121,10 @@ A channel that listens in PFL, by its own solo or by a VCA's, has its meter
 drawn in the PFL colour and reads the level before its fader and mutes,
 whatever its tap; the colour wins over the grey of a mute, and the
 meter's accessible name ends in ", PFL". Switching PFL on or off makes the
-bars jump to the new level instead of falling from the old one. An AFL
-listen changes nothing on the meter.
+bars jump to the new level instead of falling from the old one: for half a
+second after the change they follow the readings without the fall time, and
+meter frames from before the engine applied the change still show the old
+level until they stop. An AFL listen changes nothing on the meter.
 
 Each screen latches true-peak overs and holds the maximum true peak
 from the meter frames it receives, so a screen opened later shows only
