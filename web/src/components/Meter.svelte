@@ -10,8 +10,10 @@
     label?: string;
     /** Draw the meter grey: its level is what the element carries once a mute is released. */
     muted?: boolean;
+    /** Draw the meter in the PFL colour: its level is the one the channel's PFL plays, before its fader. */
+    listening?: boolean;
   }
-  let { group, id, legs, scale = null, label = 'meter', muted = false }: Props = $props();
+  let { group, id, legs, scale = null, label = 'meter', muted = false, listening = false }: Props = $props();
 
   // The view's meter layer draws into this element's box.
   const layer = meterLayer();
@@ -24,10 +26,14 @@
     void [group, id, legs, scale];
     layer.setMuted(el!, muted);
   });
+  $effect(() => {
+    void [group, id, legs, scale];
+    layer.setListening(el!, listening);
+  });
 </script>
 
 <!-- The meter layer writes aria-valuenow and aria-valuetext about once a second. -->
-<div class="meter" role="meter" aria-label={label} aria-valuemin={-60} aria-valuemax={0} aria-valuenow={-60} aria-valuetext="no signal" data-meter={`${group}/${id}`} data-muted={muted ? 'true' : undefined} bind:this={el}></div>
+<div class="meter" role="meter" aria-label={label} aria-valuemin={-60} aria-valuemax={0} aria-valuenow={-60} aria-valuetext="no signal" data-meter={`${group}/${id}`} data-muted={muted ? 'true' : undefined} data-listening={listening ? 'true' : undefined} bind:this={el}></div>
 
 <style>
   .meter {

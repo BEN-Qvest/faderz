@@ -748,7 +748,7 @@ fn values(node: &Node, skip: usize) -> Vec<i16> {
 /// by default, so on every replica it reads its -6 dBFS sine once its
 /// fader opens, digital silence once it closes, 10 dB less at -10, and
 /// its level at the fader once muted, silence if the fader is then
-/// closed.
+/// closed; in PFL it reads its level before the fader and the mute.
 /// The faders start closed, so a replica metering at the gains it
 /// started with reads silence throughout. The monitor meter follows a
 /// PFL alike, and reads the monitor before its dim and cut on every
@@ -794,6 +794,16 @@ fn every_replicas_meters_follow_the_faders() {
             ("/channels/ch1/fader", json!(-90)),
             FLOOR,
             "muted, with its fader closed",
+        ),
+        (
+            ("/channels/ch1/solo", json!("pfl")),
+            -602,
+            "in PFL, muted with its fader closed",
+        ),
+        (
+            ("/channels/ch1/solo", json!("off")),
+            FLOOR,
+            "out of PFL, muted with its fader closed",
         ),
     ];
     // The monitor meters what it plays before its dim and cut: the

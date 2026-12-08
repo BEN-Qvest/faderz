@@ -67,6 +67,8 @@ interface Slot {
   visible: boolean;
   /** Drawn grey: the level is what the channel carries once its mute is released. */
   muted: boolean;
+  /** Drawn in the PFL colour: the level is what the channel's PFL listen plays, before its fader. */
+  listening: boolean;
 }
 
 interface Colors {
@@ -78,6 +80,7 @@ interface Colors {
   text: string;
   loud: string;
   tp: string;
+  listen: string;
 }
 
 export class MeterLayer {
@@ -121,7 +124,7 @@ export class MeterLayer {
   private marks: number[] = meterMarks(this.zones);
   /** Labels of a narrow channel meter: full scale, the zone boundaries and -40. */
   private mainMarks: number[] = this.channelMarks();
-  private colors: Colors = { low: '', mid: '', high: '', well: '', line: '', text: '', loud: '', tp: '' };
+  private colors: Colors = { low: '', mid: '', high: '', well: '', line: '', text: '', loud: '', tp: '', listen: '' };
 
   constructor(private readonly meters: MeterStore) {}
 
@@ -177,6 +180,7 @@ export class MeterLayer {
       clip: null,
       visible: false,
       muted: false,
+      listening: false,
     });
     this.ro.observe(el);
     this.io.observe(el);
@@ -194,6 +198,14 @@ export class MeterLayer {
     const s = this.slots.get(el);
     if (!s || s.muted === muted) return;
     s.muted = muted;
+    this.relayout();
+  }
+
+  /** Draws the meter of `el` in the PFL colour, or in its zone colours again. */
+  setListening(el: HTMLElement, listening: boolean): void {
+    const s = this.slots.get(el);
+    if (!s || s.listening === listening) return;
+    s.listening = listening;
     this.relayout();
   }
 
@@ -230,6 +242,7 @@ export class MeterLayer {
       text: v('--text-dim'),
       loud: v('--meter-loud'),
       tp: v('--meter-tp'),
+      listen: v('--listen'),
     };
   }
 
@@ -412,9 +425,11 @@ export class MeterLayer {
   private drawMeter(s: Slot): void {
     const ctx = this.ctx!;
     // A muted meter keeps its well, marks and labels and draws every bar,
-    // hold, lamp and target in the label grey.
-    const grey = this.colors.text;
-    const colors = s.muted ? { ...this.colors, low: grey, mid: grey, high: grey, loud: grey, tp: grey } : this.colors;
+    // hold, lamp and target in the label grey; one that listens in PFL
+    // draws them in the PFL colour, which wins over the grey: it shows
+    // what is heard.
+    const tint = (c: string) => ({ ...this.colors, low: c, mid: c, high: c, loud: c, tp: c });
+    const colors = s.listening ? tint(this.colors.listen) : s.muted ? tint(this.colors.text) : this.colors;
     const { x: x0, y: top, w, h: full } = s.rect;
     const { legs, scale } = s.spec;
     // The over lamp takes the top of the box; the scale runs below it.

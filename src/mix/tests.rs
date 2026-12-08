@@ -476,6 +476,72 @@ fn a_muted_channel_at_a_post_fader_tap_reads_what_unmute_gives() {
     assert_eq!(meter_taps(&shape, &s)[0].meter, 1.0);
 }
 
+/// A channel that listens in PFL, by its own solo or by that of a VCA it
+/// belongs to, reads its level after the strip at gain 1 at every tap:
+/// whatever its fader, closed or not, its VCAs and its mutes, and an
+/// input tap included, which then reads the meter after the strip. AFL
+/// changes nothing, and the tap's own reading returns with PFL off.
+#[test]
+fn a_channel_in_pfl_reads_its_level_before_the_fader() {
+    let shape = shape();
+    let mut s = shape.initial_state();
+    let live = MeterTap {
+        meter: gain(-6.0 + 2.0),
+        pre_strip: false,
+    };
+    let pre = MeterTap {
+        meter: 1.0,
+        pre_strip: false,
+    };
+    s["channels"]["ch1"]["fader"] = json!(-6);
+    s["channels"]["ch1"]["meterTap"] = json!("postFader");
+    s["vcas"]["vca1"]["members"] = json!(["ch1"]);
+    s["vcas"]["vca1"]["offset"] = json!(2);
+    assert_eq!(meter_taps(&shape, &s)[0], live);
+    // AFL is not heard before the fader: nothing changes, by either solo.
+    s["channels"]["ch1"]["solo"] = json!("afl");
+    assert_eq!(meter_taps(&shape, &s)[0], live);
+    s["channels"]["ch1"]["solo"] = json!("off");
+    s["vcas"]["vca1"]["solo"] = json!("afl");
+    assert_eq!(meter_taps(&shape, &s)[0], live);
+    // PFL, lowered, muted and closed alike, by the channel and by its VCA.
+    for own in [true, false] {
+        let (channel, vca) = if own { ("pfl", "off") } else { ("off", "pfl") };
+        s["channels"]["ch1"]["solo"] = json!(channel);
+        s["vcas"]["vca1"]["solo"] = json!(vca);
+        assert_eq!(meter_taps(&shape, &s)[0], pre, "lowered, own {own}");
+        s["channels"]["ch1"]["mute"] = json!(true);
+        s["vcas"]["vca1"]["mute"] = json!(true);
+        assert_eq!(meter_taps(&shape, &s)[0], pre, "muted, own {own}");
+        s["channels"]["ch1"]["fader"] = json!(CLOSED_DB);
+        assert_eq!(meter_taps(&shape, &s)[0], pre, "closed, own {own}");
+        // The input tap reads the meter after the strip while it listens.
+        s["channels"]["ch1"]["meterTap"] = json!("input");
+        assert_eq!(meter_taps(&shape, &s)[0], pre, "input, own {own}");
+        s["channels"]["ch1"]["meterTap"] = json!("postFader");
+        s["channels"]["ch1"]["mute"] = json!(false);
+        s["vcas"]["vca1"]["mute"] = json!(false);
+        s["channels"]["ch1"]["fader"] = json!(-6);
+    }
+    // A VCA's PFL listens only to its members.
+    s["vcas"]["vca1"]["members"] = json!(["ch2"]);
+    let alone = MeterTap {
+        meter: gain(-6.0),
+        pre_strip: false,
+    };
+    assert_eq!(meter_taps(&shape, &s)[0], alone);
+    // Out of PFL the input tap reads the meter before the strip again.
+    s["vcas"]["vca1"]["solo"] = json!("off");
+    s["channels"]["ch1"]["meterTap"] = json!("input");
+    assert_eq!(
+        meter_taps(&shape, &s)[0],
+        MeterTap {
+            meter: 1.0,
+            pre_strip: true
+        }
+    );
+}
+
 /// Only the meter leaves the mute out: a muted channel's direct out and
 /// bus gain stay silent, at a post-fader meter tap as at any other.
 #[test]

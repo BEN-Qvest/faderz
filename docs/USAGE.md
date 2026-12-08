@@ -79,6 +79,16 @@ sends and its bus routes; only its meter reads on. The console draws a
 post-fader meter grey while the channel or a VCA it belongs to is muted.
 A mute does not change a `preFader` or `input` meter.
 
+A channel that listens in PFL, by its own `solo` or by the `solo` of a VCA
+it belongs to, reads its level after the strip at gain 1 at every tap:
+the level the monitor plays, whatever its fader, its VCA offsets, its
+mutes and its tap, a closed fader included. Peak, true peak and momentary
+loudness all read there. The console draws the meter in the PFL colour,
+which wins over the grey of a mute. The meter returns to its tap's
+reading when the listen ends. An AFL listen changes nothing on the meter,
+and a channel in AFL only reads its tap's level while another channel is
+in PFL.
+
 ### Tone channels
 
 A channel whose input is configured `tone` in place of a `flow` plays a

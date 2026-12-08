@@ -10,7 +10,9 @@
 //! ([`crate::mix::pre_strip_meters`]), and measures afresh from the switch
 //! to input. preFader reads the meter after
 //! the strip; postFader that one times the channel's fader and VCA gain, not
-//! its mute or its VCAs' mutes. The tap gains are those of the state last applied, while the
+//! its mute or its VCAs' mutes. A channel that listens in PFL reads the
+//! meter after the strip at every tap, at gain 1. The tap gains are those
+//! of the state last applied, while the
 //! engine ramps a change from its index and meters in 100 ms windows, so
 //! for a window or so after a fader move the levels lead the audio. A
 //! bus, aux or mix-minus output reads the meters of the first full-width

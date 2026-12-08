@@ -117,6 +117,12 @@ it belongs to is muted: it reads the level the channel has once the mute
 is released, and the MUTE key shows the mute. A pre-fader or
 input meter is not greyed.
 
+A channel that listens in PFL, by its own solo or by a VCA's, has its meter
+drawn in the PFL colour, amber, and reading the level before its fader
+and its mutes whatever its meter tap; the colour wins over the grey of a
+mute, and the meter's accessible name ends in ", PFL". An AFL listen
+changes nothing on the meter.
+
 Each screen latches true-peak overs and holds the maximum true peak
 from the meter frames it receives, so a screen opened later shows only
 what it measured since. RESET restarts the loudness measurement of an

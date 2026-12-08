@@ -503,6 +503,30 @@ async fn the_mix_reaches_the_output_flows_and_the_meters() {
         v[CH1_PEAK] == FLOOR && v[CH1_MOMENTARY] == FLOOR
     })
     .await;
+    // In PFL it reads before the fader and the mute, at its input level,
+    // loudness too: with its fader closed, and lowered; AFL changes
+    // nothing; out of PFL it reads silence again.
+    patch(&server, &[("/channels/ch1/solo", json!("pfl"))]).await;
+    meters_until(&server, "ch1 muted in PFL with its fader closed", |v| {
+        near(v[CH1_PEAK], -602) && v[CH1_MOMENTARY] != i16::MIN && v[CH1_MOMENTARY] != FLOOR
+    })
+    .await;
+    patch(&server, &[("/channels/ch1/fader", json!(-4))]).await;
+    meters_until(&server, "ch1 muted in PFL with its fader at -4 dB", |v| {
+        near(v[CH1_PEAK], -602)
+    })
+    .await;
+    patch(&server, &[("/channels/ch1/solo", json!("afl"))]).await;
+    meters_until(&server, "ch1 in AFL at its post-fader tap", |v| {
+        near(v[CH1_PEAK], -1002)
+    })
+    .await;
+    patch(&server, &[("/channels/ch1/solo", json!("off"))]).await;
+    patch(&server, &[("/channels/ch1/fader", json!(-90))]).await;
+    meters_until(&server, "ch1 out of PFL with its fader closed", |v| {
+        v[CH1_PEAK] == FLOOR
+    })
+    .await;
     patch(&server, &[("/channels/ch1/fader", json!(0))]).await;
 
     patch(&server, &[("/channels/st1/routes/pgm", json!(false))]).await;

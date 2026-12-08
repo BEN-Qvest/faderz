@@ -7,7 +7,7 @@ import type { ToWorker } from '../../src/lib/sync/messages';
 import { exampleShape, initialState } from '../../dev/mock/shape';
 
 // The strip's meter draws on a view's meter layer; none is needed here.
-vi.mock('../../src/lib/meters/layer', () => ({ meterLayer: () => ({ register: () => () => {}, setMuted: (el: HTMLElement, muted: boolean) => el.dataset.layerMuted = String(muted) }) }));
+vi.mock('../../src/lib/meters/layer', () => ({ meterLayer: () => ({ register: () => () => {}, setMuted: (el: HTMLElement, muted: boolean) => el.dataset.layerMuted = String(muted), setListening: (el: HTMLElement, on: boolean) => el.dataset.layerListening = String(on) }) }));
 
 const TAP = '/channels/ch1/meterTap';
 const LIVE = { ...INITIAL_STATUS, link: 'Live' as const };
@@ -113,6 +113,52 @@ describe('channel strip effective gain', () => {
     flushSync();
     expect(eff().querySelector('svg')).not.toBeNull();
     expect(eff().textContent!.trim()).toBe('');
+    unmount(c);
+  });
+});
+
+describe('channel strip meter while listening in PFL', () => {
+  const meter = (target: HTMLElement) => target.querySelector<HTMLElement>('[role="meter"]')!;
+  const patch = (s: MixerStore, changes: Array<[string, unknown]>) => {
+    s.apply({ type: 'patch', input: 0, changes, owners: [] });
+    flushSync();
+  };
+
+  it('draws the meter in the PFL colour for the own solo and for a VCA\'s, not for AFL', () => {
+    const { s, c, target } = strip();
+    expect(meter(target).dataset.listening).toBeUndefined();
+    patch(s, [['/channels/ch1/solo', 'afl']]);
+    expect(meter(target).dataset.listening).toBeUndefined();
+    patch(s, [['/channels/ch1/solo', 'pfl']]);
+    expect(meter(target).dataset.listening).toBe('true');
+    expect(meter(target).dataset.layerListening).toBe('true');
+    expect(meter(target).getAttribute('aria-label')).toBe('Pres 1 meter, post-fader, PFL');
+    patch(s, [['/channels/ch1/solo', 'off']]);
+    expect(meter(target).dataset.listening).toBeUndefined();
+    expect(meter(target).dataset.layerListening).toBe('false');
+    patch(s, [['/vcas/vca1/solo', 'afl']]);
+    expect(meter(target).dataset.listening).toBeUndefined();
+    patch(s, [['/vcas/vca1/solo', 'pfl']]);
+    expect(meter(target).dataset.listening).toBe('true');
+    patch(s, [['/vcas/vca1/solo', 'off']]);
+    expect(meter(target).dataset.listening).toBeUndefined();
+    unmount(c);
+  });
+
+  it('wins over the muted grey, at every tap, and the grey returns with PFL off', () => {
+    const { s, c, target } = strip();
+    patch(s, [['/channels/ch1/mute', true], ['/vcas/vca1/mute', true]]);
+    expect(meter(target).dataset.muted).toBe('true');
+    patch(s, [['/channels/ch1/solo', 'pfl']]);
+    expect(meter(target).dataset.muted).toBeUndefined();
+    expect(meter(target).dataset.listening).toBe('true');
+    expect(meter(target).getAttribute('aria-label')).toBe('Pres 1 meter, post-fader, PFL');
+    patch(s, [[TAP, 'input']]);
+    expect(meter(target).dataset.listening).toBe('true');
+    expect(meter(target).getAttribute('aria-label')).toMatch(/, PFL$/);
+    patch(s, [[TAP, 'postFader'], ['/channels/ch1/solo', 'off']]);
+    expect(meter(target).dataset.listening).toBeUndefined();
+    expect(meter(target).dataset.muted).toBe('true');
     unmount(c);
   });
 });

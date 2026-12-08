@@ -20,6 +20,7 @@ import type {
 } from '../../src/lib/contract/types.ts';
 import { LAYOUT_LABELS } from '../../src/lib/contract/types.ts';
 import { dbToGain, effectiveGainDb } from '../../src/lib/audio/db.ts';
+import { listensInPfl } from '../../src/lib/audio/listen.ts';
 
 const SILENCE = -120;
 
@@ -410,9 +411,12 @@ export class ReplicaMeters {
       // A post-fader meter leaves the mutes out: it reads what the channel carries on unmute.
       const meterFader = effectiveGainDb(st.fader, vcaOffsets(c.id));
       // The input tap reads the input before trim and the compressor.
-      const closed = st.meterTap === 'postFader' && meterFader <= SILENCE;
-      const tapped =
-        st.meterTap === 'input' ? input : st.meterTap === 'postFader' ? legs.map((l) => (closed ? SILENCE : l + meterFader)) : legs;
+      // A channel in PFL reads after its strip at every tap: what the monitor plays.
+      const listening = listensInPfl(c.id, st.solo, Object.values(state.vcas));
+      const closed = !listening && st.meterTap === 'postFader' && meterFader <= SILENCE;
+      const tapped = listening
+        ? legs
+        : st.meterTap === 'input' ? input : st.meterTap === 'postFader' ? legs.map((l) => (closed ? SILENCE : l + meterFader)) : legs;
       channels.push({
         peak: tapped.map((l) => r1(l + 9 + Math.random() * 3 + jitter())),
         truePeak: tapped.map((l) => r1(l + 9.5 + Math.random() * 3 + jitter())),
