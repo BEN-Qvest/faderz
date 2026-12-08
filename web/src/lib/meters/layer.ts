@@ -197,6 +197,9 @@ export class MeterLayer {
   setTint(el: HTMLElement, tint: { muted: boolean; listening: boolean }): void {
     const s = this.slots.get(el);
     if (!s || (s.muted === tint.muted && s.listening === tint.listening)) return;
+    // The reading changes to another level at once: the bars jump to it
+    // instead of falling from the old one.
+    if (s.listening !== tint.listening) for (const l of [...s.peak, ...s.tp, ...s.rms, ...(s.loud ? [s.loud] : [])]) Object.assign(l, newLeg());
     s.muted = tint.muted;
     s.listening = tint.listening;
     this.relayout();

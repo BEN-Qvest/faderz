@@ -162,6 +162,30 @@ describe('meter listening in PFL', () => {
   });
 });
 
+describe('meter bars on a PFL change', () => {
+  const slotOf = (layer: MeterLayer, el: HTMLElement) =>
+    (layer as unknown as { slots: Map<HTMLElement, { peak: Array<{ bar: number; hold: number }>; tp: Array<{ bar: number; hold: number }>; loud: { bar: number } }> }).slots.get(el)!;
+
+  it('drop to the floor when PFL switches on or off, so the next reading is drawn at once, and stay when only the mute changes', () => {
+    const { host, layer, meter } = view();
+    const a = meter(host, { x: 60, y: 320, w: 30, h: 580 }, 'ch1');
+    const s = slotOf(layer, a);
+    const set = () => {
+      s.peak[0]!.bar = s.peak[0]!.hold = -6;
+      s.tp[0]!.bar = s.tp[0]!.hold = -5;
+      s.loud.bar = -20;
+    };
+    set();
+    layer.setTint(a, { muted: true, listening: false });
+    expect([s.peak[0]!.bar, s.peak[0]!.hold, s.tp[0]!.bar, s.loud.bar]).toEqual([-6, -6, -5, -20]);
+    layer.setTint(a, { muted: true, listening: true });
+    expect([s.peak[0]!.bar, s.peak[0]!.hold, s.tp[0]!.bar, s.tp[0]!.hold, s.loud.bar]).toEqual([-60, -60, -60, -60, -60]);
+    set();
+    layer.setTint(a, { muted: false, listening: false });
+    expect([s.peak[0]!.bar, s.tp[0]!.hold, s.loud.bar]).toEqual([-60, -60, -60]);
+  });
+});
+
 describe('meter layer canvas', () => {
   it('covers the visible meters only, not the whole view', () => {
     const { host, canvas, meter } = view();
