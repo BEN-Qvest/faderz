@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.14](https://github.com/danielclasen/faderz/compare/v0.7.13...v0.7.14) (2026-12-08)
+
+
+### Features
+
+* **meters:** show the pre-fader level on a channel's meter in PFL ([#235](https://github.com/danielclasen/faderz/issues/235)) ([439eb91](https://github.com/danielclasen/faderz/commit/439eb915917b0b1254afece690cb768f25f4934c))
+
 ## [0.7.13](https://github.com/danielclasen/faderz/compare/v0.7.12...v0.7.13) (2026-12-08)
 
 
