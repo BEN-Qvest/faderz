@@ -35,6 +35,7 @@ beforeEach(() => {
   clips.length = 0;
   document.documentElement.style.setProperty('--meter-loud', '#00f');
   document.documentElement.style.setProperty('--text-dim', '#888');
+  document.documentElement.style.setProperty('--listen', '#ffb000');
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
   vi.stubGlobal(
     'IntersectionObserver',
@@ -123,13 +124,40 @@ describe('muted meter', () => {
     const target = () => styles[fills.findIndex((f) => f.h === 1)];
     frame(16);
     expect(target()).toBe('#00f');
-    layer.setMuted(a, true);
+    layer.setTint(a, { muted: true, listening: false });
     fills.length = styles.length = 0;
     frame(32);
     expect(target()).toBe('#888');
-    layer.setMuted(a, false);
+    layer.setTint(a, { muted: false, listening: false });
     fills.length = styles.length = 0;
     frame(48);
+    expect(target()).toBe('#00f');
+  });
+});
+
+describe('meter listening in PFL', () => {
+  it('draws the loudness target in the PFL colour, over the muted grey, and in its colour again once released', () => {
+    const { host, layer, meter } = view();
+    const a = meter(host, { x: 60, y: 320, w: 30, h: 580 }, 'ch1');
+    visibility!([{ target: a, isIntersecting: true }]);
+    const target = () => styles[fills.findIndex((f) => f.h === 1)];
+    const draw = (t: number) => {
+      fills.length = styles.length = 0;
+      frame(t);
+    };
+    draw(16);
+    expect(target()).toBe('#00f');
+    layer.setTint(a, { muted: false, listening: true });
+    draw(32);
+    expect(target()).toBe('#ffb000');
+    layer.setTint(a, { muted: true, listening: true });
+    draw(48);
+    expect(target()).toBe('#ffb000');
+    layer.setTint(a, { muted: true, listening: false });
+    draw(64);
+    expect(target()).toBe('#888');
+    layer.setTint(a, { muted: false, listening: false });
+    draw(80);
     expect(target()).toBe('#00f');
   });
 });

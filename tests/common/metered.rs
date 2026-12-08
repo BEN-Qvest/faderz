@@ -69,9 +69,10 @@ pub fn pre_strip_runs(status: &samplez::Status, step: &Step) -> bool {
 /// then the correlations of the tone on both legs; then the tone trimmed,
 /// read at its pre-fader and at its input meter tap and at its pre-fader
 /// tap again; then the tone muted at its post-fader tap, which reads on
-/// at its fader, loudness too, and with its fader closed reads silence.
-/// Only a channel at the input tap has its
-/// pre-strip meter on.
+/// at its fader, loudness too, and with its fader closed reads silence;
+/// then, in PFL, it reads its pre-fader level whatever its mute and
+/// closed fader, at the input tap too, which it returns to once PFL is
+/// off. Only a channel at the input tap has its pre-strip meter on.
 pub fn steps() -> Vec<Step> {
     let shape = Shape::parse(&shape()).unwrap();
     let layout = Layout::of(&shape);
@@ -283,6 +284,30 @@ pub fn steps() -> Vec<Step> {
                 (at("tone") + 1, FLOOR, 0),
                 (at("tone") + 2, FLOOR, 0),
             ],
+        },
+        // PFL listens before the fader and the mute: the same muted tone
+        // with its closed fader reads its level after the strip, loudness
+        // too, at whatever tap it has.
+        Step {
+            what: "the muted tone with its fader closed in PFL",
+            resets: &[],
+            pre_strip: &[],
+            changes: vec![("/channels/tone/solo", json!("pfl"))],
+            values: channel("tone", tone - 6.0),
+        },
+        Step {
+            what: "the tone in PFL at its input meter tap",
+            resets: &[],
+            pre_strip: &["tone"],
+            changes: vec![("/channels/tone/meterTap", json!("input"))],
+            values: channel("tone", tone - 6.0),
+        },
+        Step {
+            what: "the tone out of PFL at its input meter tap",
+            resets: &[],
+            pre_strip: &["tone"],
+            changes: vec![("/channels/tone/solo", json!("off"))],
+            values: channel("tone", tone),
         },
     ]
 }

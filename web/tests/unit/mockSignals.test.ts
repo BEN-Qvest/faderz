@@ -271,3 +271,36 @@ describe('mock post-fader channel meter', () => {
     expect(peak()).toBeLessThan(-60);
   });
 });
+
+describe('mock channel meter in PFL', () => {
+  it('reads the level after the strip, before the fader and the mutes, at every tap, and not in AFL', () => {
+    const shape = exampleShape();
+    const state = initialState(shape);
+    const sources = new SourceModel(shape);
+    sources.levels.set('ch1', [-20]);
+    const meters = new ReplicaMeters(shape);
+    const ch = state.channels['ch1']!;
+    ch.trim = 0;
+    ch.comp.enabled = false;
+    ch.fader = -90;
+    ch.mute = true;
+    state.vcas['vca1']!.offset = 0;
+    expect(state.vcas['vca1']!.members).toContain('ch1');
+    const peak = () => meters.frame(state, sources).channels[0]!.peak[0]!;
+    // The peak carries a few dB of random headroom and jitter: judge it against -60 dBFS.
+    ch.meterTap = 'postFader';
+    expect(peak()).toBeLessThan(-60);
+    ch.solo = 'afl';
+    expect(peak()).toBeLessThan(-60);
+    ch.solo = 'pfl';
+    expect(peak()).toBeGreaterThan(-60);
+    ch.meterTap = 'input';
+    expect(peak()).toBeGreaterThan(-60);
+    ch.solo = 'off';
+    ch.meterTap = 'postFader';
+    state.vcas['vca1']!.solo = 'pfl';
+    expect(peak()).toBeGreaterThan(-60);
+    state.vcas['vca1']!.solo = 'off';
+    expect(peak()).toBeLessThan(-60);
+  });
+});

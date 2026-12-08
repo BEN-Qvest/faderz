@@ -6,7 +6,7 @@ import { INITIAL_STATUS, MixerStore, mixerContext } from '../../src/lib/state/mi
 import type { Shape } from '../../src/lib/contract/types';
 import { exampleShape, initialState } from '../../dev/mock/shape';
 
-vi.mock('../../src/lib/meters/layer', () => ({ meterLayer: () => ({ register: () => () => {}, setMuted: () => {} }) }));
+vi.mock('../../src/lib/meters/layer', () => ({ meterLayer: () => ({ register: () => () => {}, setTint: () => {} }) }));
 
 const LIVE = { ...INITIAL_STATUS, link: 'Live' as const };
 

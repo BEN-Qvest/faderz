@@ -1075,7 +1075,9 @@ pub struct MeterTap {
 /// pre-fader tap its meter after the strip, and a post-fader tap adds the
 /// fader and VCA offsets to that. A post-fader tap leaves out the mute of
 /// the channel and of its VCAs, so a muted channel reads the level it has
-/// on unmute; a closed fader still reads silence.
+/// on unmute; a closed fader still reads silence. A channel that listens
+/// in PFL ([`listens`]) reads the meter after the strip at gain 1 at
+/// every tap: what the monitor plays, whatever its fader, VCAs and mutes.
 pub fn meter_taps(shape: &Shape, state: &Value) -> Vec<MeterTap> {
     let tap = |v: &Value| match v.as_str() {
         Some("input") => Tap::Input,
@@ -1086,6 +1088,12 @@ pub fn meter_taps(shape: &Shape, state: &Value) -> Vec<MeterTap> {
         .channels
         .iter()
         .map(|c| {
+            if listens(state, &c.id).0 {
+                return MeterTap {
+                    meter: 1.0,
+                    pre_strip: false,
+                };
+            }
             let tap = tap(&state["channels"][&c.id]["meterTap"]);
             MeterTap {
                 meter: gain_at(state, &c.id, tap, false),

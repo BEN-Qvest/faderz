@@ -12,7 +12,7 @@ vi.mock('../../src/lib/meters/layer', () => ({
       calls.push(`register ${spec.legs}`);
       return () => {};
     },
-    setMuted: (_el: HTMLElement, muted: boolean) => calls.push(`muted ${muted}`),
+    setTint: (_el: HTMLElement, t: { muted: boolean; listening: boolean }) => calls.push(`muted ${t.muted} listening ${t.listening}`),
   }),
 }));
 
@@ -24,10 +24,26 @@ describe('Meter muted flag', () => {
     document.body.append(target);
     const c = mount(Meter, { target, props });
     flushSync();
-    expect(calls).toEqual(['register 1', 'muted true']);
+    expect(calls).toEqual(['register 1', 'muted true listening false']);
     props.legs = 2;
     flushSync();
-    expect(calls.slice(2)).toEqual(['register 2', 'muted true']);
+    expect(calls.slice(2)).toEqual(['register 2', 'muted true listening false']);
+    unmount(c);
+  });
+});
+
+describe('Meter listening flag', () => {
+  it('is set again after a registration that replaces the slot', () => {
+    calls.length = 0;
+    const props = $state({ group: 'channels' as const, id: 'ch1', legs: 1, listening: true });
+    const target = document.createElement('div');
+    document.body.append(target);
+    const c = mount(Meter, { target, props });
+    flushSync();
+    expect(calls).toEqual(['register 1', 'muted false listening true']);
+    props.legs = 2;
+    flushSync();
+    expect(calls.slice(2)).toEqual(['register 2', 'muted false listening true']);
     unmount(c);
   });
 });

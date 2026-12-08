@@ -8,7 +8,7 @@ import type { ToWorker } from '../../src/lib/sync/messages';
 import { exampleShape, initialState } from '../../dev/mock/shape';
 
 // The strip's meter draws on a view's meter layer; none is needed here.
-vi.mock('../../src/lib/meters/layer', () => ({ meterLayer: () => ({ register: () => () => {}, setMuted: () => {} }) }));
+vi.mock('../../src/lib/meters/layer', () => ({ meterLayer: () => ({ register: () => () => {}, setTint: () => {} }) }));
 
 const LIVE = { ...INITIAL_STATUS, link: 'Live' as const };
 
