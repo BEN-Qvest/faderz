@@ -193,19 +193,12 @@ export class MeterLayer {
     };
   }
 
-  /** Draws the meter of `el` in grey, or in its zone colours again. */
-  setMuted(el: HTMLElement, muted: boolean): void {
+  /** Draws the meter of `el` in the PFL colour, else in grey while muted, else in its zone colours. */
+  setTint(el: HTMLElement, tint: { muted: boolean; listening: boolean }): void {
     const s = this.slots.get(el);
-    if (!s || s.muted === muted) return;
-    s.muted = muted;
-    this.relayout();
-  }
-
-  /** Draws the meter of `el` in the PFL colour, or in its zone colours again. */
-  setListening(el: HTMLElement, listening: boolean): void {
-    const s = this.slots.get(el);
-    if (!s || s.listening === listening) return;
-    s.listening = listening;
+    if (!s || (s.muted === tint.muted && s.listening === tint.listening)) return;
+    s.muted = tint.muted;
+    s.listening = tint.listening;
     this.relayout();
   }
 

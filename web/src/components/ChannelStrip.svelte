@@ -61,11 +61,11 @@
     (mixer.shape?.vcas ?? []).filter((v) => mixer.state!.vcas[v.id]?.members.includes(channel.id)),
   );
   const vcaMuted = $derived(vcas.some((v) => mixer.state!.vcas[v.id]!.mute));
-  /** A post-fader meter reads on through a mute: grey, the level it has on unmute. */
   /** In PFL the meter reads before the fader, and is amber: what is heard, a mute no part of it. */
   const meterListening = $derived(
     listensInPfl(channel.id, solo, vcas.map((v) => mixer.state!.vcas[v.id]!)),
   );
+  /** A post-fader meter reads on through a mute: grey, the level it has on unmute. */
   const meterMuted = $derived(!meterListening && meterTap === 'postFader' && (mute || vcaMuted));
   const effective = $derived(effectiveGainDb(fader, vcas.map((v) => mixer.state!.vcas[v.id]!.offset)));
   const vcaText = $derived(

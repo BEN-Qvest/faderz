@@ -19,16 +19,12 @@
   const layer = meterLayer();
   let el: HTMLDivElement | undefined = $state();
   $effect(() => layer.register(el!, { group, id, legs, scale }));
-  // Apart from the registration, which a change of muted would restart.
-  // A new registration replaces the slot and its grey, so this reruns
+  // Apart from the registration, which a change of either would restart.
+  // A new registration replaces the slot and its colour, so this reruns
   // with it.
   $effect(() => {
     void [group, id, legs, scale];
-    layer.setMuted(el!, muted);
-  });
-  $effect(() => {
-    void [group, id, legs, scale];
-    layer.setListening(el!, listening);
+    layer.setTint(el!, { muted, listening });
   });
 </script>
 

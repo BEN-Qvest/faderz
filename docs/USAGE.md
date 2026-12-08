@@ -85,9 +85,7 @@ the level the monitor plays, whatever its fader, its VCA offsets, its
 mutes and its tap, a closed fader included. Peak, true peak and momentary
 loudness all read there. The console draws the meter in the PFL colour,
 which wins over the grey of a mute. The meter returns to its tap's
-reading when the listen ends. An AFL listen changes nothing on the meter,
-and a channel in AFL only reads its tap's level while another channel is
-in PFL.
+reading when the listen ends. An AFL listen changes nothing on the meter.
 
 ### Tone channels
 

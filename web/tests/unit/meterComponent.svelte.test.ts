@@ -12,8 +12,7 @@ vi.mock('../../src/lib/meters/layer', () => ({
       calls.push(`register ${spec.legs}`);
       return () => {};
     },
-    setMuted: (_el: HTMLElement, muted: boolean) => calls.push(`muted ${muted}`),
-    setListening: (_el: HTMLElement, on: boolean) => calls.push(`listening ${on}`),
+    setTint: (_el: HTMLElement, t: { muted: boolean; listening: boolean }) => calls.push(`muted ${t.muted} listening ${t.listening}`),
   }),
 }));
 
@@ -25,10 +24,10 @@ describe('Meter muted flag', () => {
     document.body.append(target);
     const c = mount(Meter, { target, props });
     flushSync();
-    expect(calls).toEqual(['register 1', 'muted true', 'listening false']);
+    expect(calls).toEqual(['register 1', 'muted true listening false']);
     props.legs = 2;
     flushSync();
-    expect(calls.slice(3)).toEqual(['register 2', 'muted true', 'listening false']);
+    expect(calls.slice(2)).toEqual(['register 2', 'muted true listening false']);
     unmount(c);
   });
 });
@@ -41,10 +40,10 @@ describe('Meter listening flag', () => {
     document.body.append(target);
     const c = mount(Meter, { target, props });
     flushSync();
-    expect(calls).toEqual(['register 1', 'muted false', 'listening true']);
+    expect(calls).toEqual(['register 1', 'muted false listening true']);
     props.legs = 2;
     flushSync();
-    expect(calls.slice(3)).toEqual(['register 2', 'muted false', 'listening true']);
+    expect(calls.slice(2)).toEqual(['register 2', 'muted false listening true']);
     unmount(c);
   });
 });
