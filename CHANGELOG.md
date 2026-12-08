@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.13](https://github.com/danielclasen/faderz/compare/v0.7.12...v0.7.13) (2026-12-08)
+
+
+### Bug Fixes
+
+* **deps:** take samplez 0.28.3 and serde_json 1.0.157 ([#236](https://github.com/danielclasen/faderz/issues/236)) ([bd0249c](https://github.com/danielclasen/faderz/commit/bd0249c903e9e937fd847733d6a675cb7902aba8))
+
 ## [0.7.12](https://github.com/danielclasen/faderz/compare/v0.7.11...v0.7.12) (2026-12-06)
 
 

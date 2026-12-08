@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "faderz"
-version = "0.7.12"
+version = "0.7.13"
 dependencies = [
  "axum",
  "futures-util",
